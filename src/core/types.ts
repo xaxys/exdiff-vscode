@@ -105,6 +105,10 @@ export interface ExDiffConfig {
   maxFilesInTree: number;
   /** Delete stale ad-hoc snapshots after this many days; 0 disables pruning. */
   snapshotRetentionDays: number;
+  /** Open snapshot files in read-only mode in the editor to prevent accidental edits. */
+  readonlySnapshots: boolean;
+  /** Base directory for review worktrees (empty defaults to `${repoParent}`). */
+  reviewWorktreeDir: string;
 }
 
 export interface RangeDiffPair {

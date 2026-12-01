@@ -1,10 +1,12 @@
 import * as vscode from 'vscode';
 
 import type { ExDiffConfig, RepoInfo, SnapshotPaths } from '../core/types';
+import { mapFileLine } from '../core/lineMap';
 import { emptySidePath } from '../core/paths';
 import { ensureSnapshot, resolveSnapshotPaths } from '../core/snapshot';
 import { withExProgress } from './progress';
 import { fileExists, resolveInside } from './repo';
+import { normalize } from './snapshots';
 import { ensureAttached } from './workspaceFolders';
 
 /**
@@ -26,6 +28,14 @@ export interface Comparison {
   rightLabel: string;
 }
 
+/** Source location to map and reveal inside an opened diff editor. */
+export interface DiffRevealLocation {
+  /** File URI reported by the language server (may belong to a different snapshot or the working tree). */
+  uri: vscode.Uri;
+  /** 0-based range inside `uri`. */
+  range: vscode.Range;
+}
+
 export interface OpenDiffOptions {
   left: Side;
   right: Side;
@@ -34,6 +44,8 @@ export interface OpenDiffOptions {
   /** Path of the file on the left side (defaults to `relPath`, set for renames). */
   oldRelPath?: string;
   title: string;
+  /** Optional location to map and reveal once the diff editor opens. */
+  revealLocation?: DiffRevealLocation;
 }
 
 /** `<basename> (<leftLabel> ↔ <rightLabel>)`, e.g. `git.ts (HEAD~1 ↔ Working Tree)`. */
@@ -67,9 +79,32 @@ export async function openFileDiff(
   const left = await resolveSide(repo, cfg, options.left, leftRelPath);
   const right = await resolveSide(repo, cfg, options.right, options.relPath);
 
+  let revealSide: 'left' | 'right' | null = null;
+  let revealRange: vscode.Range | undefined;
+  if (options.revealLocation) {
+    revealSide = right.isEmpty && !left.isEmpty ? 'left' : 'right';
+    const targetSide = revealSide === 'left' ? left : right;
+    if (!targetSide.isEmpty) {
+      revealRange = await resolveRangeForSide(options.revealLocation, targetSide.uri, cfg.gitPath);
+    }
+  }
+
   await vscode.commands.executeCommand('vscode.diff', left.uri, right.uri, options.title, {
     preview: true,
+    ...(revealSide === 'right' && revealRange ? { selection: revealRange } : {}),
   });
+
+  if (revealSide && revealRange) {
+    const targetUri = revealSide === 'left' ? left.uri : right.uri;
+    const targetEditor = vscode.window.visibleTextEditors.find((editor) =>
+      sameUri(editor.document.uri, targetUri),
+    );
+    if (targetEditor) {
+      const clamped = clampCaretRange(targetEditor.document, revealRange.start);
+      targetEditor.selection = new vscode.Selection(clamped.start, clamped.end);
+      targetEditor.revealRange(clamped, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+    }
+  }
 
   // Attaching before the diff opens is not required for the diff itself, and
   // doing it afterwards survives the possible extension-host restart.
@@ -89,6 +124,7 @@ export async function openPathDiff(
   comparison: Comparison,
   oldRelPath: string,
   newRelPath: string,
+  options?: { revealLocation?: DiffRevealLocation },
 ): Promise<void> {
   await openFileDiff(repo, cfg, context, {
     left: comparison.left,
@@ -96,11 +132,14 @@ export async function openPathDiff(
     relPath: newRelPath,
     oldRelPath,
     title: diffTitle(newRelPath, comparison.leftLabel, comparison.rightLabel),
+    ...(options?.revealLocation ? { revealLocation: options.revealLocation } : {}),
   });
 }
 
 interface ResolvedSide {
   uri: vscode.Uri;
+  /** `true` when the file is missing on this side and replaced by an empty placeholder. */
+  isEmpty: boolean;
   /** Set for snapshot sides; used to attach the folder after the diff opened. */
   snapshot?: SnapshotPaths;
 }
@@ -114,7 +153,8 @@ async function resolveSide(
   if (side.kind === 'worktree') {
     const absolute = resolveInside(repo.root, relPath);
     const emptyBase = resolveSnapshotPaths(repo, 'base', cfg.snapshotDirTemplate).root;
-    return { uri: vscode.Uri.file(await existingOrEmpty(emptyBase, absolute, relPath)) };
+    const resolved = await existingOrEmpty(emptyBase, absolute, relPath);
+    return { uri: vscode.Uri.file(resolved.fsPath), isEmpty: resolved.isEmpty };
   }
 
   const paths = await withExProgress(
@@ -123,8 +163,10 @@ async function resolveSide(
   );
 
   const absolute = resolveInside(paths.dir, relPath);
+  const resolved = await existingOrEmpty(paths.root, absolute, relPath);
   return {
-    uri: vscode.Uri.file(await existingOrEmpty(paths.root, absolute, relPath)),
+    uri: vscode.Uri.file(resolved.fsPath),
+    isEmpty: resolved.isEmpty,
     snapshot: paths,
   };
 }
@@ -133,7 +175,54 @@ async function existingOrEmpty(
   emptyBase: string,
   absolute: string,
   relPath: string,
-): Promise<string> {
-  if (await fileExists(absolute)) return absolute;
-  return await emptySidePath(emptyBase, relPath);
+): Promise<{ fsPath: string; isEmpty: boolean }> {
+  if (await fileExists(absolute)) return { fsPath: absolute, isEmpty: false };
+  return { fsPath: await emptySidePath(emptyBase, relPath), isEmpty: true };
+}
+
+async function resolveRangeForSide(
+  location: DiffRevealLocation,
+  targetUri: vscode.Uri,
+  gitPath: string,
+): Promise<vscode.Range> {
+  const doc = await vscode.workspace.openTextDocument(targetUri);
+
+  if (sameUri(location.uri, targetUri)) {
+    return clampCaretRange(doc, location.range.start);
+  }
+
+  let targetLine0 = location.range.start.line;
+  if (
+    location.uri.scheme === 'file' &&
+    targetUri.scheme === 'file' &&
+    (await fileExists(location.uri.fsPath))
+  ) {
+    const mappedLine1 = await mapFileLine(
+      location.uri.fsPath,
+      targetUri.fsPath,
+      location.range.start.line + 1,
+      gitPath,
+    );
+    targetLine0 = Math.max(0, mappedLine1 - 1);
+  }
+
+  const maxLine = Math.max(0, doc.lineCount - 1);
+  const clampedLine = Math.min(Math.max(0, targetLine0), maxLine);
+  const character =
+    doc.lineCount > 0 ? doc.lineAt(clampedLine).firstNonWhitespaceCharacterIndex : 0;
+  return new vscode.Range(clampedLine, character, clampedLine, character);
+}
+
+function clampCaretRange(doc: vscode.TextDocument, position: vscode.Position): vscode.Range {
+  const maxLine = Math.max(0, doc.lineCount - 1);
+  const line = Math.min(Math.max(0, position.line), maxLine);
+  const maxChar = doc.lineCount > 0 ? doc.lineAt(line).text.length : 0;
+  const character = Math.min(Math.max(0, position.character), maxChar);
+  return new vscode.Range(line, character, line, character);
+}
+
+function sameUri(a: vscode.Uri, b: vscode.Uri): boolean {
+  if (a.scheme !== b.scheme) return false;
+  if (a.scheme === 'file') return normalize(a.fsPath) === normalize(b.fsPath);
+  return a.toString() === b.toString();
 }

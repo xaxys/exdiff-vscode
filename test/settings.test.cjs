@@ -35,6 +35,8 @@ test('readConfig falls back to DEFAULT_CONFIG for an empty source', () => {
     gitPath: 'git',
     maxFilesInTree: 2000,
     snapshotRetentionDays: 7,
+    readonlySnapshots: true,
+    reviewWorktreeDir: '',
   });
   assert.deepEqual(config, DEFAULT_CONFIG);
   assert.notEqual(config, DEFAULT_CONFIG, 'a fresh object must be returned, not the frozen default');
@@ -50,6 +52,8 @@ test('readConfig reads every full "exdiff.*" key', () => {
       'exdiff.gitPath': 'C:\\Program Files\\Git\\cmd\\git.exe',
       'exdiff.maxFilesInTree': 50,
       'exdiff.snapshotRetentionDays': 30,
+      'exdiff.readonlySnapshots': false,
+      'exdiff.reviewWorktreeDir': '${repoParent}/reviews',
     }),
   );
 
@@ -61,6 +65,8 @@ test('readConfig reads every full "exdiff.*" key', () => {
     gitPath: 'C:\\Program Files\\Git\\cmd\\git.exe',
     maxFilesInTree: 50,
     snapshotRetentionDays: 30,
+    readonlySnapshots: false,
+    reviewWorktreeDir: '${repoParent}/reviews',
   });
 });
 
@@ -74,6 +80,8 @@ test('readConfig also accepts short keys (getConfiguration("exdiff") shape)', ()
       gitPath: '/usr/local/bin/git',
       maxFilesInTree: 7,
       snapshotRetentionDays: 3,
+      readonlySnapshots: false,
+      reviewWorktreeDir: '/tmp/wt',
     }),
   );
 
@@ -85,6 +93,8 @@ test('readConfig also accepts short keys (getConfiguration("exdiff") shape)', ()
     gitPath: '/usr/local/bin/git',
     maxFilesInTree: 7,
     snapshotRetentionDays: 3,
+    readonlySnapshots: false,
+    reviewWorktreeDir: '/tmp/wt',
   });
 });
 
@@ -163,6 +173,15 @@ test('readConfig probes the documented keys first', () => {
   assert.ok(src.lookups.includes('exdiff.gitPath'));
   assert.ok(src.lookups.includes('exdiff.maxFilesInTree'));
   assert.ok(src.lookups.includes('exdiff.snapshotRetentionDays'));
+  assert.ok(src.lookups.includes('exdiff.readonlySnapshots'));
+  assert.ok(src.lookups.includes('exdiff.reviewWorktreeDir'));
+});
+
+test('readConfig accepts booleans for readonlySnapshots and falls back to true', () => {
+  assert.equal(readConfig(source({ 'exdiff.readonlySnapshots': false })).readonlySnapshots, false);
+  assert.equal(readConfig(source({ 'exdiff.readonlySnapshots': true })).readonlySnapshots, true);
+  assert.equal(readConfig(source({ 'exdiff.readonlySnapshots': 'false' })).readonlySnapshots, true);
+  assert.equal(readConfig(source({ 'exdiff.readonlySnapshots': 0 })).readonlySnapshots, true);
 });
 
 test('readConfig accepts 0 as "disable pruning" and rejects negative retention', () => {

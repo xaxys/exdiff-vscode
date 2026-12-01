@@ -22,8 +22,44 @@ const COMMANDS = [
   'exdiff.showChanges',
   'exdiff.showAmendChanges',
   'exdiff.compareRefs',
+  'exdiff.checkoutForReview',
+  'exdiff.manageWorktrees',
+  'exdiff.openWorktreeNewWindow',
+  'exdiff.openWorktreeCurrentWindow',
+  'exdiff.removeWorktreeItem',
   'exdiff.showRebaseChanges',
   'exdiff.openBaseSide',
+  'exdiff.openInWorkingTree',
+  'exdiff.goToDefinitionInDiff',
+  'exdiff.openChangedFile',
+  'exdiff.markFileViewed',
+  'exdiff.markFileUnviewed',
+  'exdiff.markViewedAndNext',
+  'exdiff.openNextUnviewed',
+  'exdiff.markFolderViewed',
+  'exdiff.unmarkFolderViewed',
+  'exdiff.markAllViewed',
+  'exdiff.clearViewedMarks',
+  'exdiff.highlightFile',
+  'exdiff.unhighlightFile',
+  'exdiff.clearHighlights',
+  'exdiff.addReviewComment',
+  'exdiff.submitReviewComment',
+  'exdiff.editReviewComment',
+  'exdiff.saveReviewComment',
+  'exdiff.cancelEditReviewComment',
+  'exdiff.deleteReviewComment',
+  'exdiff.deleteReviewThread',
+  'exdiff.clearFileComments',
+  'exdiff.clearAllComments',
+  'exdiff.exportComments',
+  'exdiff.exportCommentsToClipboard',
+  'exdiff.restoreSnapshotFile',
+  'exdiff.foldViewed',
+  'exdiff.unfoldViewed',
+  'exdiff.toggleFoldViewed',
+  'exdiff.viewAsTree',
+  'exdiff.viewAsList',
   'exdiff.swapSides',
   'exdiff.pickBaseRef',
   'exdiff.refresh',
@@ -152,9 +188,117 @@ exports.run = async function run() {
   );
   assert.ok(baseSide.document.uri.fsPath.endsWith('a.txt'));
 
-  // The Changes view must refresh without throwing.
+  // Jumping from a snapshot editor back to the real working-tree file.
+  await execute('exdiff.openInWorkingTree');
+  await waitFor(
+    'the working-tree editor opened from the base snapshot',
+    () =>
+      vscode.window.activeTextEditor &&
+      path.resolve(vscode.window.activeTextEditor.document.uri.fsPath) === path.resolve(file),
+  );
+
+  // Jumping from a snapshot-vs-snapshot diff editor back to the real working-tree file.
+  await execute('exdiff.openFileStaged');
+  await waitFor(
+    'the staged diff tab to be active',
+    () =>
+      isTextDiff(vscode.window.tabGroups.activeTabGroup.activeTab) &&
+      /Index/.test(vscode.window.tabGroups.activeTabGroup.activeTab.label),
+  );
+  await execute('exdiff.openInWorkingTree');
+  await waitFor(
+    'the working-tree editor opened from the staged diff editor',
+    () =>
+      !isTextDiff(vscode.window.tabGroups.activeTabGroup.activeTab) &&
+      vscode.window.activeTextEditor &&
+      path.resolve(vscode.window.activeTextEditor.document.uri.fsPath) === path.resolve(file),
+  );
+
+  // The Changes view must refresh and support review mark/fold/layout commands without throwing.
   await execute('exdiff.showChanges');
   await execute('exdiff.refresh');
+  await execute('exdiff.viewAsTree');
+  await execute('exdiff.viewAsList');
+  await execute('exdiff.unfoldViewed');
+  await execute('exdiff.foldViewed');
+  await execute('exdiff.markFileViewed');
+  await execute('exdiff.toggleFoldViewed');
+  await execute('exdiff.toggleFoldViewed');
+  await execute('exdiff.markFileUnviewed');
+  await execute('exdiff.openNextUnviewed');
+  await waitFor(
+    'the diff editor opened by openNextUnviewed',
+    () =>
+      isTextDiff(vscode.window.tabGroups.activeTabGroup.activeTab) &&
+      vscode.window.tabGroups.activeTabGroup.activeTab.input.modified.fsPath.endsWith('a.txt'),
+  );
+  await execute('exdiff.markAllViewed');
+  await execute('exdiff.clearViewedMarks');
+  await execute('exdiff.highlightFile');
+  await execute('exdiff.unhighlightFile');
+  await execute('exdiff.highlightFile');
+  await execute('exdiff.clearHighlights');
+  await execute('exdiff.exportComments');
+  await execute('exdiff.exportCommentsToClipboard');
+  await execute('exdiff.clearAllComments');
+
+  // Go to Definition in Diff: target in Changes opens the Changes diff (deduplicating
+  // multi-slot hits) and lands on the mapped line; target outside Changes falls back
+  // to opening the definition directly.
+  const fileB = path.join(repo, 'b.txt');
+  let mockTargets = [];
+  const defProvider = vscode.languages.registerDefinitionProvider(
+    { scheme: 'file' },
+    {
+      provideDefinition() {
+        return mockTargets;
+      },
+    },
+  );
+  try {
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(fileB)));
+    mockTargets = [
+      new vscode.Location(vscode.Uri.file(file), new vscode.Position(1, 0)),
+      new vscode.Location(vscode.Uri.file(path.join(repo, '.exdiff', 'base', 'a.txt')), new vscode.Position(0, 0)),
+    ];
+    await execute('exdiff.goToDefinitionInDiff');
+    await waitFor(
+      'the Changes diff editor opened by goToDefinitionInDiff',
+      () =>
+        isTextDiff(vscode.window.tabGroups.activeTabGroup.activeTab) &&
+        /[\\/]base[\\/]a\.txt$/.test(vscode.window.tabGroups.activeTabGroup.activeTab.input.original.fsPath) &&
+        /[\\/]head[\\/]a\.txt$/.test(vscode.window.tabGroups.activeTabGroup.activeTab.input.modified.fsPath),
+    );
+    const diffModifiedEditor = vscode.window.visibleTextEditors.find((ed) =>
+      /[\\/]head[\\/]a\.txt$/.test(ed.document.uri.fsPath),
+    );
+    assert.ok(diffModifiedEditor, 'modified pane editor must be visible');
+    assert.equal(diffModifiedEditor.selection.active.line, 1);
+
+    mockTargets = [new vscode.Location(vscode.Uri.file(fileB), new vscode.Position(0, 0))];
+    await execute('exdiff.goToDefinitionInDiff');
+    await waitFor(
+      'the fallback editor opened by goToDefinitionInDiff for a non-diff file',
+      () =>
+        !isTextDiff(vscode.window.tabGroups.activeTabGroup.activeTab) &&
+        vscode.window.activeTextEditor &&
+        path.resolve(vscode.window.activeTextEditor.document.uri.fsPath) === path.resolve(fileB),
+    );
+  } finally {
+    defProvider.dispose();
+  }
+
+  // Restore a tampered snapshot file cleanly without modifying the working tree.
+  const baseSnapshotFile = path.join(repo, '.exdiff', 'base', 'a.txt');
+  const beforeSnapshot = fs.readFileSync(baseSnapshotFile, 'utf8');
+  const beforeWorktree = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(baseSnapshotFile, 'tampered-in-test\n', 'utf8');
+  await vscode.window.showTextDocument(
+    await vscode.workspace.openTextDocument(vscode.Uri.file(baseSnapshotFile)),
+  );
+  await execute('exdiff.restoreSnapshotFile');
+  assert.equal(fs.readFileSync(baseSnapshotFile, 'utf8'), beforeSnapshot);
+  assert.equal(fs.readFileSync(file, 'utf8'), beforeWorktree);
 
   // Detach every snapshot folder, then re-attach them from disk.
   const folderNames = () => (vscode.workspace.workspaceFolders ?? []).map((item) => item.name).join(', ');

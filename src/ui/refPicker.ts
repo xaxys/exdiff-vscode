@@ -4,6 +4,7 @@ import type { RefInfo } from '../core/types';
 import { revParse } from '../core/git';
 import { collectRefs } from '../core/refs';
 import { sanitizeSlotName } from '../core/paths';
+import { clearReviewBaseHint } from '../core/state';
 import type { ChangesView } from './changesView';
 import type { Comparison, Side } from './diff';
 import { errorMessage, info, warn } from './errors';
@@ -171,6 +172,9 @@ export async function pickBaseRef(host: UiHost, view: ChangesView): Promise<void
   const trimmed = value?.trim();
   if (!trimmed) return;
 
+  if (trimmed === 'auto') {
+    await clearReviewBaseHint(repo);
+  }
   await updateBaseRef(trimmed);
   await info(vscode.l10n.t('ExDiff: Base ref set to "{0}"', trimmed));
   view.resetComparison();

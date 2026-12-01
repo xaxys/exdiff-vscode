@@ -1,13 +1,15 @@
 import * as vscode from 'vscode';
 
 import { resolveRepo } from './core/git';
-import { ChangesView } from './ui/changesView';
+import { ChangesHighlightDecorationProvider, ChangesView } from './ui/changesView';
 import { registerCommands } from './ui/commands';
+import { CommentManager } from './ui/commentManager';
 import { reportError, errorMessage } from './ui/errors';
 import { createHost, type UiHost } from './ui/host';
 import { pruneStaleSnapshots } from './ui/maintenance';
 import { RebaseView, RANGE_SCHEME } from './ui/rebaseView';
 import { workspaceRepos } from './ui/repo';
+import { WorktreesView } from './ui/worktreesView';
 import { ATTACH_CONSENT_KEY, attachSnapshots } from './ui/workspaceFolders';
 
 /**
@@ -26,11 +28,34 @@ export function activate(context: vscode.ExtensionContext): void {
   const changesView = new ChangesView(host);
   const amendView = new ChangesView(host, { mode: 'amend', viewId: 'exdiff.amend' });
   const rebaseView = new RebaseView(host);
+  const worktreesView = new WorktreesView(host);
+  const commentManager = new CommentManager(
+    host,
+    (repoRoot, relPath) =>
+      Boolean(changesView.findFile(repoRoot, relPath) || amendView.findFile(repoRoot, relPath)),
+  );
+  const commentCounter = (repoRoot: string, relPath: string): number =>
+    commentManager.getFileCommentCount(repoRoot, relPath);
+  changesView.setCommentCountProvider(commentCounter);
+  amendView.setCommentCountProvider(commentCounter);
 
-  context.subscriptions.push(changesView, amendView, rebaseView);
-  context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(RANGE_SCHEME, rebaseView));
+  context.subscriptions.push(
+    changesView,
+    amendView,
+    rebaseView,
+    worktreesView,
+    commentManager,
+    commentManager.onDidChangeComments(() => {
+      changesView.refreshVisuals();
+      amendView.refreshVisuals();
+    }),
+  );
+  context.subscriptions.push(
+    vscode.workspace.registerTextDocumentContentProvider(RANGE_SCHEME, rebaseView),
+    vscode.window.registerFileDecorationProvider(new ChangesHighlightDecorationProvider()),
+  );
 
-  registerCommands(host, changesView, amendView, rebaseView);
+  registerCommands(host, changesView, amendView, rebaseView, worktreesView, commentManager);
 
   output.appendLine(`[${new Date().toISOString()}] ExDiff activated`);
 

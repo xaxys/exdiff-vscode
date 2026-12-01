@@ -2,6 +2,96 @@
 
 All notable changes to the ExDiff extension are documented here.
 
+## 0.3.0
+
+### Added
+
+- **One-Click PR / Branch Review Checkout & Worktree Management**:
+  - **ExDiff: Checkout PR / Branch for Review…** (`exdiff.checkoutForReview`):
+    fuzzy-filter local branches, remote branches, tags, and open GitHub PRs
+    (loaded via `gh` when available), or type any PR number / GitHub PR URL
+    directly, then check out into a new/existing Git worktree (with
+    customizable directory/name and `exdiff.reviewWorktreeDir` setting) or in
+    the current repository.
+  - Automatically detects the PR's target base branch via `gh` (or prompts via
+    a fuzzy ref picker when `gh` is unavailable) and records it in
+    `<gitdir>/exdiff-state.json` — completely invisible to `git status` — so
+    `exdiff.baseRef: "auto"` resolves the exact PR/branch diff with zero
+    `.vscode/settings.json` edits.
+  - Lets you choose whether to open the review worktree in a **New Window** or
+    **Current Window**, and warns clearly if a pinned `exdiff.baseRef` setting
+    overrides `auto`.
+  - **Review Worktrees** sidebar view (`exdiff.worktrees`): dedicated Activity
+    Bar panel with a prominent **Checkout PR / Branch for Review…** CTA button
+    and live list of linked worktrees (branch/base ref/dirty indicators,
+    one-click open in new/current window, inline remove with confirmation, and
+    prune).
+  - **ExDiff: Manage / Remove Review Worktrees…** (`exdiff.manageWorktrees`):
+    quick-pick companion command to open, remove, or prune linked worktrees from
+    the Command Palette.
+
+- **Open File in Working Tree** (`exdiff.openInWorkingTree`): jump straight to
+  the real working-tree file — mapping the cursor/selection to the corresponding
+  line — from the **Changes** / **Amend Changes** inline button and context menu,
+  diff editor title bar and context menu, snapshot editors, or rebase range-diff
+  patches.
+- **Go to Definition in Diff** (`exdiff.goToDefinitionInDiff`): resolves the
+  definition of the symbol under the cursor and, when the target file belongs to
+  the active **Changes** / **Amend Changes** comparison, opens it directly in
+  that diff at the mapped line (deduplicating multi-root snapshot hits and
+  falling back cleanly to normal Go to Definition for unchanged or external
+  files).
+- **GitHub-style Viewed review & optional folding** in **Changes** and **Amend
+  Changes**:
+  - Native per-file (and per-folder in tree layout) **Viewed** checkboxes that
+    keep files in their original order by default and show live review progress
+    (`x/y viewed`).
+  - **Automatic invalidation on edit**: if a viewed file is modified later (by a
+    working-tree edit, new commit, amend or rebase), its viewed mark
+    automatically resets and flags the file as **Updated** while untouched files
+    stay marked.
+  - **Tree / List view toggle** (`exdiff.viewAsTree` / `exdiff.viewAsList`) and
+    an adjacent title-bar **Fold Viewed / Keep Viewed in Place** toggle
+    (`exdiff.foldViewed` / `exdiff.unfoldViewed`), so you can switch at any time
+    between in-place checkboxes (default) and folding viewed files into a
+    collapsible `Viewed (N)` group.
+  - **In-editor review flow**: toggle Viewed right from the diff/snapshot title
+    bar or context menu, plus **Mark File as Viewed and Open Next**
+    (`exdiff.markViewedAndNext`), **Open Next Unviewed File**
+    (`exdiff.openNextUnviewed`), **Mark All Files as Viewed**, and **Clear All
+    Viewed Marks**.
+- **Persistent File Highlights**:
+  - Click the inline star (`☆` / `★`) button next to **Open File in Working
+    Tree** on any changed file row (or in the diff/snapshot editor title bar) to
+    highlight important or large diff files to revisit later.
+  - Highlights persist across working-tree edits, commits, amends and rebases
+    (automatically migrating across renames), auto-clean only when the file
+    disappears from the diff, and can be cleared in one click via **ExDiff: Clear
+    All Highlights**.
+- **Code-Block Review Comments & One-Click Export**:
+  - Add inline review comments on any line or multi-line code block via the
+    editor gutter `+` button (supports dragging across lines) or right-click
+    **ExDiff: Add Review Comment**.
+  - **ExDiff: Export Review Comments to Clipboard** (`exdiff.exportCommentsToClipboard`,
+    title-bar icon) copies all review comments directly to the clipboard, while
+    **ExDiff: Export Review Comments** (`exdiff.exportComments`, `…` menu) opens
+    an editable untitled Markdown editor with file paths, line ranges, fenced
+    code snippets and comment text.
+  - Supports editing/deleting individual comments, **Clear File Comments** (per
+    file), and **Clear All Review Comments** (per repository).
+- **Decluttered Context Menus**:
+  - High-frequency actions (**Open File in Working Tree**, **Add Review Comment**,
+    **Mark File as Viewed**) sit at the top of editor and sidebar context menus,
+    while secondary actions fold cleanly into **ExDiff: More…**.
+- **Read-only Snapshots & One-Click Restore**:
+  - New `exdiff.readonlySnapshots` setting (enabled by default) automatically
+    locks snapshot editors read-only in the current session to prevent
+    accidental edits inside `.exdiff` while keeping working-tree diff sides
+    editable.
+  - **ExDiff: Restore Snapshot File** (`exdiff.restoreSnapshotFile`) reverts any
+    accidentally edited snapshot file back to its clean Git revision in one
+    click without touching the working tree.
+
 ## 0.2.7
 
 ### Added

@@ -2,7 +2,7 @@
   "name": "exdiff",
   "displayName": "ExDiff",
   "description": "Review Git revisions in VS Code with real on-disk snapshots, so hover, Go to Definition, Find References and diagnostics keep working on both sides of the diff.",
-  "version": "0.2.7",
+  "version": "0.3.0",
   "publisher": "xaxys",
   "license": "MIT",
   "repository": {
@@ -89,6 +89,31 @@
         "icon": "$(git-compare)"
       },
       {
+        "command": "exdiff.checkoutForReview",
+        "title": "%command.checkoutForReview.title%",
+        "icon": "$(git-pull-request)"
+      },
+      {
+        "command": "exdiff.manageWorktrees",
+        "title": "%command.manageWorktrees.title%",
+        "icon": "$(folder-library)"
+      },
+      {
+        "command": "exdiff.openWorktreeNewWindow",
+        "title": "%command.openWorktreeNewWindow.title%",
+        "icon": "$(window)"
+      },
+      {
+        "command": "exdiff.openWorktreeCurrentWindow",
+        "title": "%command.openWorktreeCurrentWindow.title%",
+        "icon": "$(empty-window)"
+      },
+      {
+        "command": "exdiff.removeWorktreeItem",
+        "title": "%command.removeWorktreeItem.title%",
+        "icon": "$(trash)"
+      },
+      {
         "command": "exdiff.showRebaseChanges",
         "title": "%command.showRebaseChanges.title%",
         "icon": "$(history)"
@@ -97,6 +122,158 @@
         "command": "exdiff.openBaseSide",
         "title": "%command.openBaseSide.title%",
         "icon": "$(go-to-file)"
+      },
+      {
+        "command": "exdiff.openInWorkingTree",
+        "title": "%command.openInWorkingTree.title%",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "exdiff.goToDefinitionInDiff",
+        "title": "%command.goToDefinitionInDiff.title%",
+        "icon": "$(references)"
+      },
+      {
+        "command": "exdiff.openChangedFile",
+        "title": "%command.openChangedFile.title%",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "exdiff.markFileViewed",
+        "title": "%command.markFileViewed.title%",
+        "icon": "$(check)"
+      },
+      {
+        "command": "exdiff.markFileUnviewed",
+        "title": "%command.markFileUnviewed.title%",
+        "icon": "$(pass-filled)"
+      },
+      {
+        "command": "exdiff.markViewedAndNext",
+        "title": "%command.markViewedAndNext.title%",
+        "icon": "$(check-all)"
+      },
+      {
+        "command": "exdiff.openNextUnviewed",
+        "title": "%command.openNextUnviewed.title%",
+        "icon": "$(arrow-down)"
+      },
+      {
+        "command": "exdiff.markFolderViewed",
+        "title": "%command.markFolderViewed.title%",
+        "icon": "$(check)"
+      },
+      {
+        "command": "exdiff.unmarkFolderViewed",
+        "title": "%command.unmarkFolderViewed.title%",
+        "icon": "$(circle-slash)"
+      },
+      {
+        "command": "exdiff.markAllViewed",
+        "title": "%command.markAllViewed.title%",
+        "icon": "$(check-all)"
+      },
+      {
+        "command": "exdiff.clearViewedMarks",
+        "title": "%command.clearViewedMarks.title%",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "exdiff.highlightFile",
+        "title": "%command.highlightFile.title%",
+        "icon": "$(star-empty)"
+      },
+      {
+        "command": "exdiff.unhighlightFile",
+        "title": "%command.unhighlightFile.title%",
+        "icon": "$(star-full)"
+      },
+      {
+        "command": "exdiff.clearHighlights",
+        "title": "%command.clearHighlights.title%",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "exdiff.addReviewComment",
+        "title": "%command.addReviewComment.title%",
+        "icon": "$(comment)"
+      },
+      {
+        "command": "exdiff.submitReviewComment",
+        "title": "%command.submitReviewComment.title%"
+      },
+      {
+        "command": "exdiff.editReviewComment",
+        "title": "%command.editReviewComment.title%",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "exdiff.saveReviewComment",
+        "title": "%command.saveReviewComment.title%"
+      },
+      {
+        "command": "exdiff.cancelEditReviewComment",
+        "title": "%command.cancelEditReviewComment.title%"
+      },
+      {
+        "command": "exdiff.deleteReviewComment",
+        "title": "%command.deleteReviewComment.title%",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "exdiff.deleteReviewThread",
+        "title": "%command.deleteReviewThread.title%",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "exdiff.clearFileComments",
+        "title": "%command.clearFileComments.title%",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "exdiff.clearAllComments",
+        "title": "%command.clearAllComments.title%",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "exdiff.exportComments",
+        "title": "%command.exportComments.title%",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "exdiff.exportCommentsToClipboard",
+        "title": "%command.exportCommentsToClipboard.title%",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "exdiff.restoreSnapshotFile",
+        "title": "%command.restoreSnapshotFile.title%",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "exdiff.foldViewed",
+        "title": "%command.foldViewed.title%",
+        "icon": "$(group-by-ref-type)"
+      },
+      {
+        "command": "exdiff.unfoldViewed",
+        "title": "%command.unfoldViewed.title%",
+        "icon": "$(ungroup-by-ref-type)"
+      },
+      {
+        "command": "exdiff.toggleFoldViewed",
+        "title": "%command.toggleFoldViewed.title%",
+        "icon": "$(group-by-ref-type)"
+      },
+      {
+        "command": "exdiff.viewAsTree",
+        "title": "%command.viewAsTree.title%",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "exdiff.viewAsList",
+        "title": "%command.viewAsList.title%",
+        "icon": "$(list-flat)"
       },
       {
         "command": "exdiff.swapSides",
@@ -153,9 +330,25 @@
         {
           "id": "exdiff.rebase",
           "name": "%view.rebase.name%"
+        },
+        {
+          "id": "exdiff.worktrees",
+          "name": "%view.worktrees.name%"
         }
       ]
     },
+    "viewsWelcome": [
+      {
+        "view": "exdiff.worktrees",
+        "contents": "%viewsWelcome.worktrees.contents%"
+      }
+    ],
+    "submenus": [
+      {
+        "id": "exdiff.editorMore",
+        "label": "%submenu.editorMore.label%"
+      }
+    ],
     "menus": {
       "editor/title": [
         {
@@ -165,40 +358,142 @@
         },
         {
           "command": "exdiff.openBaseSide",
-          "when": "resourceScheme == file",
+          "when": "resourceScheme == file && !isInDiffEditor && !exdiff.isSnapshotEditor && resourcePath =~ /^(?!.*[\\\\\\/]\\.exdiff[\\\\\\/])/",
           "group": "navigation"
+        },
+        {
+          "command": "exdiff.openInWorkingTree",
+          "when": "(isInDiffEditor && resourceScheme == file) || resourceScheme == exdiff-range || (resourceScheme == file && (exdiff.isSnapshotEditor || resourcePath =~ /[\\\\\\/]\\.exdiff[\\\\\\/]/))",
+          "group": "navigation@1"
+        },
+        {
+          "command": "exdiff.highlightFile",
+          "when": "exdiff.activeFileReviewState != none && !exdiff.activeFileHighlighted && ((isInDiffEditor && resourceScheme == file) || (resourceScheme == file && (exdiff.isSnapshotEditor || resourcePath =~ /[\\\\\\/]\\.exdiff[\\\\\\/]/)))",
+          "group": "navigation@2"
+        },
+        {
+          "command": "exdiff.unhighlightFile",
+          "when": "exdiff.activeFileReviewState != none && exdiff.activeFileHighlighted && ((isInDiffEditor && resourceScheme == file) || (resourceScheme == file && (exdiff.isSnapshotEditor || resourcePath =~ /[\\\\\\/]\\.exdiff[\\\\\\/]/)))",
+          "group": "navigation@2"
+        },
+        {
+          "command": "exdiff.markFileViewed",
+          "when": "exdiff.activeFileReviewState == unviewed && ((isInDiffEditor && resourceScheme == file) || (resourceScheme == file && (exdiff.isSnapshotEditor || resourcePath =~ /[\\\\\\/]\\.exdiff[\\\\\\/]/)))",
+          "group": "navigation@3"
+        },
+        {
+          "command": "exdiff.markFileUnviewed",
+          "when": "exdiff.activeFileReviewState == viewed && ((isInDiffEditor && resourceScheme == file) || (resourceScheme == file && (exdiff.isSnapshotEditor || resourcePath =~ /[\\\\\\/]\\.exdiff[\\\\\\/]/)))",
+          "group": "navigation@3"
         }
       ],
       "editor/context": [
         {
+          "command": "exdiff.openInWorkingTree",
+          "when": "(isInDiffEditor && resourceScheme == file) || resourceScheme == exdiff-range || (resourceScheme == file && (exdiff.isSnapshotEditor || resourcePath =~ /[\\\\\\/]\\.exdiff[\\\\\\/]/))",
+          "group": "exdiff@1"
+        },
+        {
           "command": "exdiff.openFileWithBase",
+          "when": "resourceScheme == file && !isInDiffEditor && !exdiff.isSnapshotEditor && resourcePath =~ /^(?!.*[\\\\\\/]\\.exdiff[\\\\\\/])/",
+          "group": "exdiff@1"
+        },
+        {
+          "command": "exdiff.goToDefinitionInDiff",
+          "when": "editorHasDefinitionProvider && ((isInDiffEditor && resourceScheme == file) || (resourceScheme == file && (exdiff.isSnapshotEditor || resourcePath =~ /[\\\\\\/]\\.exdiff[\\\\\\/]/)))",
+          "group": "exdiff@2"
+        },
+        {
+          "command": "exdiff.addReviewComment",
+          "when": "(isInDiffEditor && resourceScheme == file) || (resourceScheme == file && (exdiff.isSnapshotEditor || resourcePath =~ /[\\\\\\/]\\.exdiff[\\\\\\/]/))",
+          "group": "exdiff@3"
+        },
+        {
+          "command": "exdiff.markFileViewed",
+          "when": "exdiff.activeFileReviewState == unviewed && ((isInDiffEditor && resourceScheme == file) || (resourceScheme == file && (exdiff.isSnapshotEditor || resourcePath =~ /[\\\\\\/]\\.exdiff[\\\\\\/]/)))",
+          "group": "exdiff@4"
+        },
+        {
+          "command": "exdiff.markFileUnviewed",
+          "when": "exdiff.activeFileReviewState == viewed && ((isInDiffEditor && resourceScheme == file) || (resourceScheme == file && (exdiff.isSnapshotEditor || resourcePath =~ /[\\\\\\/]\\.exdiff[\\\\\\/]/)))",
+          "group": "exdiff@4"
+        },
+        {
+          "submenu": "exdiff.editorMore",
           "when": "resourceScheme == file",
-          "group": "exdiff"
+          "group": "exdiff@9"
+        }
+      ],
+      "exdiff.editorMore": [
+        {
+          "command": "exdiff.goToDefinitionInDiff",
+          "when": "editorHasDefinitionProvider && resourceScheme == file && !isInDiffEditor && !exdiff.isSnapshotEditor && resourcePath =~ /^(?!.*[\\\\\\/]\\.exdiff[\\\\\\/])/",
+          "group": "1_review@0"
+        },
+        {
+          "command": "exdiff.markFileViewed",
+          "when": "exdiff.activeFileReviewState == unviewed && !isInDiffEditor && !exdiff.isSnapshotEditor && resourcePath =~ /^(?!.*[\\\\\\/]\\.exdiff[\\\\\\/])/",
+          "group": "1_review@1"
+        },
+        {
+          "command": "exdiff.markFileUnviewed",
+          "when": "exdiff.activeFileReviewState == viewed && !isInDiffEditor && !exdiff.isSnapshotEditor && resourcePath =~ /^(?!.*[\\\\\\/]\\.exdiff[\\\\\\/])/",
+          "group": "1_review@1"
+        },
+        {
+          "command": "exdiff.markViewedAndNext",
+          "when": "exdiff.activeFileReviewState == unviewed",
+          "group": "1_review@2"
+        },
+        {
+          "command": "exdiff.addReviewComment",
+          "when": "resourceScheme == file && !isInDiffEditor && !exdiff.isSnapshotEditor && resourcePath =~ /^(?!.*[\\\\\\/]\\.exdiff[\\\\\\/])/",
+          "group": "1_review@4"
+        },
+        {
+          "command": "exdiff.clearFileComments",
+          "when": "exdiff.activeFileHasComments",
+          "group": "1_review@5"
+        },
+        {
+          "command": "exdiff.exportComments",
+          "when": "exdiff.hasReviewComments",
+          "group": "1_review@6"
+        },
+        {
+          "command": "exdiff.restoreSnapshotFile",
+          "when": "(isInDiffEditor && resourceScheme == file) || (resourceScheme == file && (exdiff.isSnapshotEditor || resourcePath =~ /[\\\\\\/]\\.exdiff[\\\\\\/]/))",
+          "group": "1_review@7"
+        },
+        {
+          "command": "exdiff.openFileWithBase",
+          "when": "(isInDiffEditor && resourceScheme == file) || (resourceScheme == file && (exdiff.isSnapshotEditor || resourcePath =~ /[\\\\\\/]\\.exdiff[\\\\\\/]/))",
+          "group": "2_compare@1"
         },
         {
           "command": "exdiff.openFileWithAmendPrev",
           "when": "resourceScheme == file",
-          "group": "exdiff"
+          "group": "2_compare@2"
         },
         {
           "command": "exdiff.openFileWithPreviousCommit",
           "when": "resourceScheme == file",
-          "group": "exdiff"
+          "group": "2_compare@3"
         },
         {
           "command": "exdiff.openFileWorkingTree",
           "when": "resourceScheme == file",
-          "group": "exdiff"
+          "group": "2_compare@4"
         },
         {
           "command": "exdiff.openFileStaged",
           "when": "resourceScheme == file",
-          "group": "exdiff"
+          "group": "2_compare@5"
         },
         {
           "command": "exdiff.openBaseSide",
           "when": "resourceScheme == file",
-          "group": "exdiff"
+          "group": "2_compare@6"
         }
       ],
       "explorer/context": [
@@ -210,29 +505,219 @@
       ],
       "view/title": [
         {
-          "command": "exdiff.refresh",
-          "when": "view == exdiff.changes",
-          "group": "navigation"
+          "command": "exdiff.viewAsTree",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && exdiff.changesLayout != tree",
+          "group": "navigation@1"
+        },
+        {
+          "command": "exdiff.viewAsList",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && exdiff.changesLayout == tree",
+          "group": "navigation@1"
+        },
+        {
+          "command": "exdiff.unfoldViewed",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && exdiff.foldViewed",
+          "group": "navigation@2"
+        },
+        {
+          "command": "exdiff.foldViewed",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && !exdiff.foldViewed",
+          "group": "navigation@2"
+        },
+        {
+          "command": "exdiff.exportCommentsToClipboard",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && exdiff.hasReviewComments",
+          "group": "navigation@3"
         },
         {
           "command": "exdiff.pickBaseRef",
           "when": "view == exdiff.changes",
-          "group": "navigation"
+          "group": "navigation@4"
         },
         {
           "command": "exdiff.swapSides",
           "when": "view == exdiff.changes",
-          "group": "navigation"
+          "group": "navigation@5"
         },
         {
           "command": "exdiff.refresh",
-          "when": "view == exdiff.amend",
-          "group": "navigation"
+          "when": "view == exdiff.changes || view == exdiff.amend || view == exdiff.rebase || view == exdiff.worktrees",
+          "group": "navigation@9"
         },
         {
-          "command": "exdiff.refresh",
-          "when": "view == exdiff.rebase",
-          "group": "navigation"
+          "command": "exdiff.checkoutForReview",
+          "when": "view == exdiff.worktrees",
+          "group": "navigation@1"
+        },
+        {
+          "command": "exdiff.manageWorktrees",
+          "when": "view == exdiff.worktrees",
+          "group": "1_manage@1"
+        },
+        {
+          "command": "exdiff.openNextUnviewed",
+          "when": "view == exdiff.changes || view == exdiff.amend",
+          "group": "1_review@1"
+        },
+        {
+          "command": "exdiff.markAllViewed",
+          "when": "view == exdiff.changes || view == exdiff.amend",
+          "group": "1_review@2"
+        },
+        {
+          "command": "exdiff.clearViewedMarks",
+          "when": "view == exdiff.changes || view == exdiff.amend",
+          "group": "1_review@3"
+        },
+        {
+          "command": "exdiff.clearHighlights",
+          "when": "view == exdiff.changes || view == exdiff.amend",
+          "group": "1_review@4"
+        },
+        {
+          "command": "exdiff.exportComments",
+          "when": "view == exdiff.changes || view == exdiff.amend",
+          "group": "2_comments@1"
+        },
+        {
+          "command": "exdiff.clearAllComments",
+          "when": "view == exdiff.changes || view == exdiff.amend",
+          "group": "2_comments@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "exdiff.highlightFile",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && viewItem =~ /^exdiff\\.changedFile\\./ && viewItem =~ /\\.unhighlighted(\\.|$)/",
+          "group": "inline@1"
+        },
+        {
+          "command": "exdiff.unhighlightFile",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && viewItem =~ /^exdiff\\.changedFile\\./ && viewItem =~ /\\.highlighted(\\.|$)/",
+          "group": "inline@1"
+        },
+        {
+          "command": "exdiff.openInWorkingTree",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && viewItem =~ /^exdiff\\.changedFile(\\.|$)/",
+          "group": "inline@2"
+        },
+        {
+          "command": "exdiff.openInWorkingTree",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && viewItem =~ /^exdiff\\.changedFile(\\.|$)/",
+          "group": "navigation@1"
+        },
+        {
+          "command": "exdiff.openChangedFile",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && viewItem =~ /^exdiff\\.changedFile(\\.|$)/",
+          "group": "navigation@2"
+        },
+        {
+          "command": "exdiff.markFileViewed",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && viewItem =~ /^exdiff\\.changedFile\\./ && viewItem =~ /\\.unviewed(\\.|$)/",
+          "group": "2_review@2"
+        },
+        {
+          "command": "exdiff.markFileUnviewed",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && viewItem =~ /^exdiff\\.changedFile\\./ && viewItem =~ /\\.viewed(\\.|$)/",
+          "group": "2_review@2"
+        },
+        {
+          "command": "exdiff.markViewedAndNext",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && viewItem =~ /^exdiff\\.changedFile\\./ && viewItem =~ /\\.unviewed(\\.|$)/",
+          "group": "2_review@3"
+        },
+        {
+          "command": "exdiff.clearFileComments",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && viewItem =~ /\\.commented(\\.|$)/",
+          "group": "3_comments@1"
+        },
+        {
+          "command": "exdiff.markFolderViewed",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && (viewItem == exdiff.changedFolder || viewItem == exdiff.changedFolder.partial)",
+          "group": "2_review@1"
+        },
+        {
+          "command": "exdiff.unmarkFolderViewed",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && (viewItem == exdiff.changedFolder.viewed || viewItem == exdiff.changedFolder.partial)",
+          "group": "2_review@2"
+        },
+        {
+          "command": "exdiff.clearViewedMarks",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && viewItem == exdiff.viewedGroup",
+          "group": "inline@1"
+        },
+        {
+          "command": "exdiff.clearViewedMarks",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && viewItem == exdiff.viewedGroup",
+          "group": "1_review@1"
+        },
+        {
+          "command": "exdiff.unfoldViewed",
+          "when": "(view == exdiff.changes || view == exdiff.amend) && viewItem == exdiff.viewedGroup",
+          "group": "2_view@1"
+        },
+        {
+          "command": "exdiff.openWorktreeNewWindow",
+          "when": "view == exdiff.worktrees && (viewItem == exdiff.worktree || viewItem == exdiff.worktree.dirty)",
+          "group": "inline@1"
+        },
+        {
+          "command": "exdiff.removeWorktreeItem",
+          "when": "view == exdiff.worktrees && viewItem != exdiff.worktree.current",
+          "group": "inline@2"
+        },
+        {
+          "command": "exdiff.openWorktreeNewWindow",
+          "when": "view == exdiff.worktrees && (viewItem == exdiff.worktree || viewItem == exdiff.worktree.dirty)",
+          "group": "navigation@1"
+        },
+        {
+          "command": "exdiff.openWorktreeCurrentWindow",
+          "when": "view == exdiff.worktrees && (viewItem == exdiff.worktree || viewItem == exdiff.worktree.dirty)",
+          "group": "navigation@2"
+        },
+        {
+          "command": "exdiff.removeWorktreeItem",
+          "when": "view == exdiff.worktrees && viewItem != exdiff.worktree.current",
+          "group": "2_manage@1"
+        }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "exdiff.submitReviewComment",
+          "when": "commentController == exdiff.reviewComments",
+          "group": "inline"
+        }
+      ],
+      "comments/commentThread/title": [
+        {
+          "command": "exdiff.deleteReviewThread",
+          "when": "commentController == exdiff.reviewComments && !commentThreadIsEmpty",
+          "group": "inline"
+        }
+      ],
+      "comments/comment/title": [
+        {
+          "command": "exdiff.editReviewComment",
+          "when": "commentController == exdiff.reviewComments && comment == saved",
+          "group": "inline@1"
+        },
+        {
+          "command": "exdiff.deleteReviewComment",
+          "when": "commentController == exdiff.reviewComments",
+          "group": "inline@2"
+        }
+      ],
+      "comments/comment/context": [
+        {
+          "command": "exdiff.saveReviewComment",
+          "when": "commentController == exdiff.reviewComments && comment == editing",
+          "group": "inline@1"
+        },
+        {
+          "command": "exdiff.cancelEditReviewComment",
+          "when": "commentController == exdiff.reviewComments && comment == editing",
+          "group": "inline@2"
         }
       ],
       "commandPalette": [
@@ -265,12 +750,156 @@
           "when": "true"
         },
         {
+          "command": "exdiff.checkoutForReview",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.manageWorktrees",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.openWorktreeNewWindow",
+          "when": "false"
+        },
+        {
+          "command": "exdiff.openWorktreeCurrentWindow",
+          "when": "false"
+        },
+        {
+          "command": "exdiff.removeWorktreeItem",
+          "when": "false"
+        },
+        {
           "command": "exdiff.showRebaseChanges",
           "when": "true"
         },
         {
           "command": "exdiff.openBaseSide",
           "when": "true"
+        },
+        {
+          "command": "exdiff.openInWorkingTree",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.goToDefinitionInDiff",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.openChangedFile",
+          "when": "false"
+        },
+        {
+          "command": "exdiff.markFileViewed",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.markFileUnviewed",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.markViewedAndNext",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.openNextUnviewed",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.markFolderViewed",
+          "when": "false"
+        },
+        {
+          "command": "exdiff.unmarkFolderViewed",
+          "when": "false"
+        },
+        {
+          "command": "exdiff.markAllViewed",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.clearViewedMarks",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.highlightFile",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.unhighlightFile",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.clearHighlights",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.addReviewComment",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.submitReviewComment",
+          "when": "false"
+        },
+        {
+          "command": "exdiff.editReviewComment",
+          "when": "false"
+        },
+        {
+          "command": "exdiff.saveReviewComment",
+          "when": "false"
+        },
+        {
+          "command": "exdiff.cancelEditReviewComment",
+          "when": "false"
+        },
+        {
+          "command": "exdiff.deleteReviewComment",
+          "when": "false"
+        },
+        {
+          "command": "exdiff.deleteReviewThread",
+          "when": "false"
+        },
+        {
+          "command": "exdiff.clearFileComments",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.clearAllComments",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.exportComments",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.exportCommentsToClipboard",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.restoreSnapshotFile",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.foldViewed",
+          "when": "false"
+        },
+        {
+          "command": "exdiff.unfoldViewed",
+          "when": "false"
+        },
+        {
+          "command": "exdiff.toggleFoldViewed",
+          "when": "true"
+        },
+        {
+          "command": "exdiff.viewAsTree",
+          "when": "false"
+        },
+        {
+          "command": "exdiff.viewAsList",
+          "when": "false"
         },
         {
           "command": "exdiff.swapSides",
@@ -359,6 +988,16 @@
           "default": 7,
           "minimum": 0,
           "markdownDescription": "%setting.snapshotRetentionDays.description%"
+        },
+        "exdiff.readonlySnapshots": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "%setting.readonlySnapshots.description%"
+        },
+        "exdiff.reviewWorktreeDir": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "%setting.reviewWorktreeDir.description%"
         }
       }
     }

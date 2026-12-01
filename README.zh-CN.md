@@ -21,29 +21,28 @@ ExDiff 把每个 revision 物化成仓库内的真实快照，并把快照目录
 ExDiff：     [ 真实快照文件    ]  →  语言服务器 ✅  →  [ 工作区文件 ]
 ```
 
-ExDiff 只读取 Git 对象，不会修改你的工作区、index、ref 或 reflog。
+查看 diff 全程只读，不会在后台修改你的工作区、index、ref 或 reflog；仅在你主动执行**「检出 PR / 分支开始审阅…」**或**审阅 Worktree 管理**命令时才会按需 fetch 或操作 worktree。
 
 ## 功能
 
-- **两侧都有语言功能**：hover、Go to Definition、Find References、Find Implementations（语言服务器支持时）和诊断。
-- **单 commit 分支**：与可配置的 base（默认 `HEAD~1`）比较，或精确比较 `HEAD~1 ↔ HEAD`。
-- **适合 amend 工作流**：看清上一次 `git commit --amend` 到底改了什么。
-- **Rebase 复盘**：`git range-diff` 的 commit 对和逐对 patch，包括冲突是怎么解决的。
-- **只看已暂存**：`HEAD ↔ index`，不混入未暂存改动。
-- **任意两个 ref**：分支、远程分支、tag、最近 commit、reflog 条目。
-- **Changes 视图**：状态、增删行数、rename，自动刷新。
-- **只读、离线**：无遥测、无网络请求、不在后台修改 Git 状态。
+- **两侧都有语言功能**：hover、Go to Definition（含 **在 Diff 中转到定义**）、Find References、Find Implementations（语言服务器支持时）和诊断。
+- **一键审阅 PR / 分支与 Worktree 管理**：在独立侧边栏 **审阅 Worktree** 视图中模糊筛选 GitHub PR、远程分支或本地分支，一键检出到隔离 worktree 或当前仓库，并通过 `<gitdir>/exdiff-state.json` 自动识别目标 base ref，完全不污染 `git status`。
+- **完整代码审阅工具链**：仿 GitHub 的「已审阅」复选框（默认原位显示，可一键切换分组折叠，文件修改自动重置）、持久文件高亮标记、代码块行内审阅评论与干净的 Markdown 导出、树形/列表视图切换，以及带行号映射的 **在工作区中打开此文件**。
+- **快照只读保护与一键还原**：会话级自动将 `.exdiff` 快照编辑器设为只读，避免误改，并支持一键还原。
+- **覆盖常见 Git 审阅场景**：分叉点 base 比较、`HEAD~1 ↔ HEAD`、上一次 `git commit --amend`、`git range-diff` rebase 复盘、仅已暂存 `HEAD ↔ index`，以及任意两个 ref 对比。
+- **无遥测**：无后台网络请求与遥测收集。
 
 ## 环境要求
 
 - VS Code **1.85** 或更新版本。
 - Git 在 `PATH` 中（或通过 `exdiff.gitPath` 指定）。
+- 可选：安装 GitHub CLI（`gh`）可在**检出 PR / 分支开始审阅…**中直接列出 Open PR 并自动识别 PR 目标分支。
 - 支持 multi-root workspace 的语言服务器。TypeScript/JavaScript、Go、Python 开箱可用；Rust、C/C++ 等见「限制」。
 
 ## 安装
 
 - **Marketplace**：从 Visual Studio Marketplace 安装 [ExDiff](https://marketplace.visualstudio.com/items?itemName=xaxys.ExDiff)。
-- **VSIX**：`code --install-extension exdiff-0.2.7.vsix`
+- **VSIX**：`code --install-extension exdiff-0.3.0.vsix`
 
 安装后重载窗口。
 
@@ -67,11 +66,26 @@ ExDiff 只读取 Git 对象，不会修改你的工作区、index、ref 或 refl
 | **ExDiff: Show Changed Files** | 聚焦当前仓库的 **Changes** 视图。 |
 | **ExDiff: Show Amend Changes** | 聚焦当前仓库的 **Amend Changes** 视图。 |
 | **ExDiff: Compare Two Refs…** | 选择任意两个分支、tag、commit 或 reflog 条目，列出改动文件。 |
+| **ExDiff: Checkout PR / Branch for Review…** | 模糊筛选 GitHub PR（支持 PR 编号、链接或通过 `gh` 加载 Open PR 列表）、远程分支或本地分支，一键检出到独立的 Git worktree 或当前仓库，并将目标 base ref 记录在 `<gitdir>/exdiff-state.json` 中（不污染 `git status`）供 `auto` 自动识别。 |
+| **ExDiff: Manage / Remove Review Worktrees…** | 列出当前仓库关联的 Git worktree，支持一键重新打开、安全移除或清理失效记录。 |
 | **ExDiff: Show Rebase Changes** | 推断最近一次 rebase，显示 `git range-diff` 的 commit 对和逐对 patch。 |
 | **ExDiff: Open Base Version of This File** | 把 base 版本作为普通编辑器打开，获得完整语言服务器能力。 |
+| **ExDiff: Open File in Working Tree** | 从改动文件列表、diff 界面、快照文件或 rebase patch 直接打开原项目（工作区）中的对应文件，并自动映射到当前光标对应的行。 |
+| **ExDiff: Go to Definition in Diff** | 跳转到光标处符号的定义：若目标文件位于当前 **Changes** / **Amend Changes** 列表中，则直接在同一比较的 diff 界面打开并定位到对应行；否则回退到普通文件跳转。 |
+| **ExDiff: Mark File as Viewed / Unviewed** | 标记或取消当前文件的「已审阅」状态（也可直接点击侧边栏复选框或 diff 标题栏按钮）。默认原位显示复选框不改变文件顺序，也可在标题栏一键切换为折叠到 `已审阅（N）` 分组；文件修改时自动重置标记。 |
+| **ExDiff: Mark File as Viewed and Open Next** | 将当前文件标记为已审阅，并立即打开下一个未审阅文件的 diff。 |
+| **ExDiff: Open Next Unviewed File** | 打开当前 Changes / Amend Changes 视图中的下一个未审阅文件。 |
+| **ExDiff: Mark All Files as Viewed / Clear All Viewed Marks** | 一键全部标记为已审阅，或清除当前比较的全部已审阅标记。 |
+| **ExDiff: Toggle Fold Viewed Files** | 在「自动折叠到已审阅分组」与「原位显示复选框」之间切换。 |
+| **ExDiff: Highlight File / Remove Highlight** | 对重点或大改动文件添加高亮标记（`★`）便于回头复看；不随提交/修改消除，仅在文件离开 diff 时自动清理。 |
+| **ExDiff: Clear All Highlights** | 一键清除当前比较中的全部高亮标记。 |
+| **ExDiff: Add Review Comment** | 对选中的代码行或代码块添加行内审阅评论（也可直接点击行号栏 `+` 并拖拽多行）。 |
+| **ExDiff: Export Review Comments / Export to Clipboard** | 在临时 Markdown 编辑器中打开全部代码块评论以便编辑或复制（`…` 菜单中的「导出审阅评论」），或直接一键复制到剪贴板（标题栏图标「导出审阅评论到剪贴板」）。 |
+| **ExDiff: Clear File Comments / Clear All Review Comments** | 按单文件或整个仓库粒度一键清除审阅评论。 |
+| **ExDiff: Restore Snapshot File** | 一键将 `.exdiff` 中误修改的快照文件还原为对应的干净 Git 版本，不触碰工作区。 |
 | **ExDiff: Swap Sides** | 交换当前比较的左右两侧。 |
 | **ExDiff: Set Base Ref…** | 选择 base 分支/ref（或 **Auto-detect**）并写入 `exdiff.baseRef`。 |
-| **ExDiff: Refresh** | 重新读取 Changes / Rebase 视图。 |
+| **ExDiff: Refresh** | 重新读取 Changes、Amend Changes、Rebase Changes 和 Review Worktrees 视图。 |
 | **ExDiff: Attach Snapshots** | 把已存在的快照目录加入工作区。 |
 | **ExDiff: Detach Snapshots** | 从工作区移除快照目录，但不删除磁盘文件。用于消除 Find References 的重复结果。 |
 | **ExDiff: Delete Snapshots** | 移除并删除该仓库的所有快照。 |
@@ -80,16 +94,17 @@ ExDiff 只读取 Git 对象，不会修改你的工作区、index、ref 或 refl
 ### 命令入口
 
 - **命令面板**：`Ctrl+Shift+P` 输入 `ExDiff`。
-- **编辑器标题栏**：与 base 比较、打开 base 版本。
-- **编辑器右键**：`ExDiff` 分组。
+- **改动文件列表（Changes / Amend Changes）**：悬停点击行尾的星标高亮（`☆`/`★`）与「在工作区中打开此文件」按钮（或右键文件项）。
+- **编辑器标题栏**：普通文件中可与 base 比较、打开 base 版本；diff 界面或快照文件中可一键打开工作区对应行、星标高亮（`☆`/`★`）与切换已审阅状态。
+- **编辑器右键**：高频操作（**在工作区中打开此文件**、**在 Diff 中转到定义**、**添加代码评论**、**标记为已审阅**）置顶，次级操作收纳于 **ExDiff: 更多…**。
 - **资源管理器右键**：文件上可「与 base 比较」。
-- **Activity Bar**：ExDiff 图标打开 **Changes**、**Amend Changes** 和 **Rebase Changes** 视图。
+- **Activity Bar**：ExDiff 图标打开 **Changes**、**Amend Changes**、**Rebase Changes** 和 **Review Worktrees** 视图。
 
 ## 视图
 
 ### Changes
 
-列出从分叉点（`exdiff.baseRef` 与 `HEAD` 的 merge-base）以来所有改动文件，显示状态（新增、修改、删除、rename…）、增删行数和 rename 映射。点击文件打开两侧都是真实文件的 diff。保存文件、窗口重新获得焦点、配置变化和 Git ref/index 变化时自动刷新。
+列出从分叉点（`exdiff.baseRef` 与 `HEAD` 的 merge-base）以来所有改动文件，显示状态（新增、修改、删除、rename…）、增删行数和 rename 映射。点击文件打开两侧都是真实文件的 diff；支持在平铺列表与目录树之间一键切换，并通过复选框勾选单个文件或整个文件夹为**已审阅**（默认保持文件原位不折叠，可在标题栏一键切换为折叠到 `已审阅（N）` 分组）。当已审阅文件后续被修改（工作区保存、新提交、amend 或 rebase）时，会自动刷新并取消该文件的已审阅标记且标出**已修改**提示。保存文件、窗口重新获得焦点、配置变化和 Git ref/index 变化时自动刷新。
 
 ### Amend Changes
 
@@ -108,17 +123,23 @@ rebase 之后列出 `git range-diff` 报告的 commit 对：
 
 选择某一对查看 patch，或打开完整 range diff。
 
+### 审阅 Worktree（Review Worktrees）
+
+侧边栏独立视图，用于一键检出 GitHub PR / 分支并集中管理关联的 Git worktree。尚未创建审阅 worktree 时直接展示醒目的**「检出 PR / 分支开始审阅…」**主按钮；创建后实时列出所有关联 worktree 的分支/commit、已记录的 base ref、脏状态标记，支持一键新窗口/当前窗口打开与安全移除，标题栏同时提供一键检出按钮。目标 base ref 保存在 `<gitdir>/exdiff-state.json` 中（位于 `.git/` 内部，不污染 `git status`），默认 `exdiff.baseRef: "auto"` 即可自动精确识别 diff。
+
 ## 设置
 
 | 设置 | 默认 | 说明 |
 |---|---|---|
-| `exdiff.baseRef` | `auto` | base 分支或 revision。`auto` 会读取当前分支的创建 reflog（`branch: Created from …`）找到父分支/commit；没有时取本地/远程分支中最近的 merge-base；最后回退 `HEAD~1`。diff 从它与 `HEAD` 的 merge-base（分叉点）开始。 |
+| `exdiff.baseRef` | `auto` | base 分支或 revision。`auto` 会优先读取 `<gitdir>/exdiff-state.json` 中记录的审阅 base 提示，其次读取当前分支的创建 reflog（`branch: Created from …`），没有时取本地/远程分支（含默认分支）中最近的 merge-base，最后回退 `HEAD~1`。diff 从它与 `HEAD` 的 merge-base（分叉点）开始。 |
 | `exdiff.snapshotDir` | `${repoRoot}/.exdiff` | 快照存放位置。支持 `${repoRoot}`、`${repoParent}`、`${repoName}`、`${slot}`。默认在仓库内，并带自忽略 `.gitignore`，`git status` 保持干净。删除仓库会一并删除它。 |
 | `exdiff.autoAttach` | `ask` | 是否自动把快照目录加入工作区：`ask` / `always` / `never`。 |
 | `exdiff.rightSide` | `workingTree` | diff 右侧：工作区（含未提交改动）或 `HEAD` 快照。 |
 | `exdiff.gitPath` | `git` | Git 可执行文件路径。 |
 | `exdiff.maxFilesInTree` | `2000` | Changes 视图最多列出的文件数。 |
 | `exdiff.snapshotRetentionDays` | `7` | 超过天数的快照会被清理。启动时只自动清理临时的 `ref-*` 快照；Prune 命令会清理所有过期快照。`0` 关闭自动清理。 |
+| `exdiff.readonlySnapshots` | `true` | 自动在当前会话中将快照编辑器设为只读，避免误修改 `.exdiff` 中的快照代码。 |
+| `exdiff.reviewWorktreeDir` | `""` | **ExDiff: 检出 PR / 分支开始审阅…** 创建新 Git worktree 时的默认根目录，支持 `${repoParent}`、`${repoName}`、`${repoRoot}`；留空时默认为主仓库同级目录 `${repoParent}`。 |
 
 ## 典型工作流
 
@@ -160,14 +181,21 @@ rebase 之后列出 `git range-diff` 报告的 commit 对：
 
 运行 **ExDiff: Compare Two Refs…**，选择两个分支、tag、commit 或 reflog 条目。Changes 视图会切换到该比较。
 
+### 一键检出 PR 或分支开始审阅
+
+1. 打开 ExDiff 侧边栏的 **审阅 Worktree（Review Worktrees）** 视图，点击 **检出 PR / 分支开始审阅…**。
+2. 输入筛选本地/远程分支、从列表选择 Open GitHub PR（安装 `gh` 时自动加载），或直接输入 PR 编号/链接（例如 `#123`）。
+3. 选择 **检出到 Git Worktree**（独立目录、不打断当前开发）或 **在当前仓库直接 Checkout**，确认路径后选择在新窗口或当前窗口打开。
+4. ExDiff 会把目标 base ref 记录在 `<gitdir>/exdiff-state.json` 中（`git status` 保持干净），默认 `exdiff.baseRef: "auto"` 即可直接展示精准的 PR diff。审阅结束后可在 **审阅 Worktree** 视图一键移除。
+
 ## 工作原理
 
 - ExDiff 用临时 index 和 `git checkout-index` 把 revision 物化到 `<repoRoot>/.exdiff/<快照>`。快照里没有 `.git`，不会被识别成另一个仓库。
 - 通过 `vscode.workspace.updateWorkspaceFolders()` 把快照目录加入工作区，语言服务器才会索引它。
 - revision 变化时增量更新快照；revision 不变时直接复用。
 - `.exdiff` 自带 `.gitignore`，所以快照、sidecar 和临时文件不会出现在 `git status` 中。
-- **base 比较**使用 `exdiff.baseRef` 与 `HEAD` 的 merge-base（分叉点）；`auto` 会从分支 reflog 的创建点或最近的分支分叉推导 base，不会把 base 分支后来新增的 commit 混进来。
-- ExDiff 不写你的工作区、index、ref 或 reflog。`git write-tree` 只会为 staged-only 比较写入一个不可达的 tree 对象。
+- **base 比较**使用 `exdiff.baseRef` 与 `HEAD` 的 merge-base（分叉点）；`auto` 会优先读取 `<gitdir>/exdiff-state.json` 的审阅提示，再从分支 reflog 的创建点或最近的分支分叉推导 base，不会把 base 分支后来新增的 commit 混进来。
+- 查看 diff 不写你的工作区、index、ref 或 reflog（`git write-tree` 只会为 staged-only 比较写入一个不可达的 tree 对象）；仅在你主动执行**检出 PR / 分支开始审阅…**与 **审阅 Worktree** 管理命令时才会按需 fetch 或增删 worktree。
 
 ## 限制
 
@@ -191,7 +219,7 @@ rebase 之后列出 `git range-diff` 报告的 commit 对：
 | 「找不到 base ref」 | 仓库没有父提交，或 `exdiff.baseRef` 无效。用 **ExDiff: Set Base Ref…** 选择 `HEAD`、分支或 commit。 |
 | 「还没有提交」 | 先创建第一个 commit，再执行命令。 |
 | Find References 出现两次 | 正常现象：快照和真实仓库各一次。review 结束后执行 **ExDiff: Detach Snapshots**。 |
-| 快照内容与 revision 不一致 | 快照被手动修改过。运行 **ExDiff: Delete Snapshots**，重新打开 diff。 |
+| 快照内容与 revision 不一致 | 快照被手动修改过。可运行 **ExDiff: Restore Snapshot File** 单文件还原，或运行 **ExDiff: Delete Snapshots** 后重新打开 diff。 |
 | 「无法把快照目录加入工作区」 | 工作区文件只读、目录已存在，或工作区不受信任。手动添加目录，或让工作区可写。 |
 | **ExDiff: Show Rebase Changes** 检测不到 | 需要 `ORIG_HEAD` 和 `rebase (start)` reflog 条目。后续操作可能覆盖了 `ORIG_HEAD`；此时用 **Compare Two Refs…** 手动比较两个范围。 |
 | 快照占用磁盘过多 | 运行 **ExDiff: Delete Snapshots**，调小 `exdiff.snapshotRetentionDays`，或 detach 后手动删除 `<repoRoot>/.exdiff`。 |
@@ -203,7 +231,7 @@ ExDiff 提供英文和简体中文界面。它会跟随 VS Code 的显示语言�
 
 ## 隐私
 
-ExDiff 没有遥测、不发网络请求、不会上传代码。所有操作都在本地完成。
+ExDiff 没有遥测、不发后台网络请求、不会上传代码。仅在你主动执行**检出 PR / 分支开始审阅…**时通过本地 `git`（或可选 `gh` CLI）拉取对应 PR / 分支。
 
 ## 许可证
 

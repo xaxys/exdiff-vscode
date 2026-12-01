@@ -2,6 +2,7 @@ src/**
 test/**
 integration/**
 .vscode-test/**
+.exdiff/**
 scripts/**
 node_modules/**
 tsconfig.json

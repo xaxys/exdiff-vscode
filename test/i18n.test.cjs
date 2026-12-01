@@ -157,3 +157,26 @@ test('the zh-cn bundle maps non-empty English keys to non-empty translations', (
 
   assert.equal(Object.keys(bundle).length, entries.length, 'the bundle must be a flat object');
 });
+
+/* -------------------------------------------------------------------------- */
+/* 4. manifest when-clause hygiene                                             */
+/* -------------------------------------------------------------------------- */
+
+test('package.json when clauses never use the unsupported "!~" operator', () => {
+  const invalid = [];
+  const visit = (value, trail) => {
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => visit(item, `${trail}[${index}]`));
+    } else if (value && typeof value === 'object') {
+      for (const [key, child] of Object.entries(value)) {
+        if (key === 'when' && typeof child === 'string' && child.includes('!~')) {
+          invalid.push(`${trail}.when: ${child}`);
+        } else {
+          visit(child, `${trail}.${key}`);
+        }
+      }
+    }
+  };
+  visit(pkg.contributes ?? {}, 'contributes');
+  assert.deepEqual(invalid, [], `VS Code when clauses do not support "!~":\n${invalid.join('\n')}`);
+});

@@ -108,6 +108,11 @@ export class RebaseView
     await this.loadPairs(cfg);
   }
 
+  /** Active repository of the displayed range-diff, if any. */
+  getRepo(): RepoInfo | null {
+    return this.repo;
+  }
+
   /** Refresh button: re-reads the range-diff output for the current ranges. */
   async refresh(): Promise<void> {
     if (this.repo && this.ranges) {

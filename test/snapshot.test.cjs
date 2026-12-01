@@ -21,6 +21,7 @@ const {
   readSnapshotMeta,
   removeSnapshot,
   resolveSnapshotPaths,
+  restoreSnapshotFile,
 } = require('../out/core/snapshot.js');
 const { isPathInside } = require('../out/core/paths.js');
 const { writeTreeFromIndex } = require('../out/core/git.js');
@@ -580,4 +581,32 @@ test('a malformed or missing sidecar triggers a full rebuild', async (t) => {
   await ensureSnapshot(repo.repoInfo, 'base', sha, cfg);
   assert.equal(readSnapshotFile(paths, 'a.txt').toString('utf8'), 'a1\n');
   assert.equal((await readSnapshotMeta(paths)).sha, sha);
+});
+
+test('restoreSnapshotFile reverts an accidentally edited snapshot file without touching the worktree', async (t) => {
+  const repo = await createRepo();
+  t.after(() => cleanup(repo));
+
+  const sha = commitFile(repo, 'src/a.txt', 'clean-snapshot\n', 'c1');
+  writeFile(repo, 'src/a.txt', 'live-worktree-edit\n');
+  const cfg = config();
+  const paths = await ensureSnapshot(repo.repoInfo, 'base', sha, cfg);
+
+  // Simulate an accidental edit inside .exdiff/base/src/a.txt and a stray file.
+  fs.writeFileSync(path.join(paths.dir, 'src/a.txt'), 'oops-edited-snapshot\n');
+  fs.writeFileSync(path.join(paths.dir, 'stray.txt'), 'stray\n');
+
+  const restored = await restoreSnapshotFile(repo.repoInfo, 'base', 'src/a.txt', cfg);
+  assert.deepEqual(restored, { restored: true, sha });
+  assert.equal(readSnapshotFile(paths, 'src/a.txt').toString('utf8'), 'clean-snapshot\n');
+  assert.equal(
+    fs.readFileSync(path.join(repo.dir, 'src/a.txt'), 'utf8'),
+    'live-worktree-edit\n',
+    'the live working tree must never be touched',
+  );
+
+  // Restoring a path that did not exist in the recorded SHA removes it from the snapshot.
+  const removed = await restoreSnapshotFile(repo.repoInfo, 'base', 'stray.txt', cfg);
+  assert.deepEqual(removed, { restored: true, reason: 'removed', sha });
+  assert.equal(fs.existsSync(path.join(paths.dir, 'stray.txt')), false);
 });

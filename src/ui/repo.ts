@@ -15,6 +15,16 @@ export interface FileTarget {
   relPath: string;
 }
 
+/** A resolved file URI together with whether it lives inside a snapshot/empty folder. */
+export interface ResolvedSourceFile extends FileTarget {
+  /** `true` when `uri` points to a snapshot checkout or an empty placeholder rather than the live working tree. */
+  isSnapshotOrEmpty: boolean;
+  /** `true` when `uri` is an `<root>/empty/<relPath>` placeholder for a missing diff side. */
+  isEmptyPlaceholder: boolean;
+  /** Snapshot slot name (e.g. `base`, `head`, `amend`) when `uri` points inside a materialized slot. */
+  snapshotSlot?: string;
+}
+
 /** Joins a repository-relative posix path onto a native absolute directory. */
 export function resolveInside(base: string, relPath: string): string {
   const segments = relPath.split('/').filter((segment) => segment.length > 0);
@@ -86,41 +96,114 @@ export async function resolveTarget(
   uri: vscode.Uri,
   cfg: ExDiffConfig,
 ): Promise<FileTarget | null> {
+  const resolved = await resolveSourceFile(uri, cfg);
+  return resolved ? { repo: resolved.repo, relPath: resolved.relPath } : null;
+}
+
+/**
+ * Like {@link resolveTarget}, and additionally reports whether `uri` comes from
+ * a snapshot / empty placeholder directory or the live working tree.
+ */
+export async function resolveSourceFile(
+  uri: vscode.Uri,
+  cfg: ExDiffConfig,
+): Promise<ResolvedSourceFile | null> {
   if (uri.scheme !== 'file') return null;
 
   const direct = await resolveRepo(path.dirname(uri.fsPath), cfg.gitPath);
   if (direct) {
-    const root = resolveSnapshotPaths(direct, 'base', cfg.snapshotDirTemplate).root;
-    const withinRoot = relativeInside(root, uri.fsPath);
-    if (withinRoot) {
-      const segments = withinRoot.split('/');
-      return segments.length >= 2 ? { repo: direct, relPath: segments.slice(1).join('/') } : null;
+    const inRepoSnapshot = await matchRepoSnapshot(direct, uri.fsPath, cfg);
+    if (inRepoSnapshot) return inRepoSnapshot;
+
+    // Bookkeeping files directly inside `<root>` (e.g. `.exdiff/base.json`, `.exdiff/.tmp/...`)
+    // are not repository files.
+    if (!cfg.snapshotDirTemplate.includes('${slot}')) {
+      const root = resolveSnapshotPaths(direct, 'base', cfg.snapshotDirTemplate).root;
+      if (relativeInside(root, uri.fsPath) !== null) return null;
     }
 
     const relPath = relativePath(direct, uri.fsPath);
-    if (relPath) return { repo: direct, relPath };
+    if (relPath) {
+      return {
+        repo: direct,
+        relPath,
+        isSnapshotOrEmpty: false,
+        isEmptyPlaceholder: false,
+      };
+    }
   }
 
   const repos = await workspaceRepos(cfg);
   for (const repo of repos) {
-    let snapshotPaths: SnapshotPaths[];
-    try {
-      snapshotPaths = await listSnapshotPaths(repo, cfg);
-    } catch {
-      continue;
-    }
-    for (const paths of snapshotPaths) {
-      const relPath = relativeInside(paths.dir, uri.fsPath);
-      if (relPath) return { repo, relPath };
-    }
-    // Templates without ${slot} keep every slot directly under one root; this
-    // also covers slots whose directory is not discoverable (e.g. no sidecar).
+    const externalSnapshot = await matchRepoSnapshot(repo, uri.fsPath, cfg);
+    if (externalSnapshot) return externalSnapshot;
+  }
+
+  return null;
+}
+
+async function matchRepoSnapshot(
+  repo: RepoInfo,
+  fsPath: string,
+  cfg: ExDiffConfig,
+): Promise<ResolvedSourceFile | null> {
+  if (!cfg.snapshotDirTemplate.includes('${slot}')) {
     const root = resolveSnapshotPaths(repo, 'base', cfg.snapshotDirTemplate).root;
-    const rootRelative = relativeInside(root, uri.fsPath);
-    if (rootRelative) {
-      const segments = rootRelative.split('/');
-      if (segments.length >= 2) return { repo, relPath: segments.slice(1).join('/') };
+    const withinRoot = relativeInside(root, fsPath);
+    if (withinRoot) {
+      const segments = withinRoot.split('/');
+      if (segments.length >= 2 && segments[0] !== '.tmp') {
+        const isEmptyPlaceholder = segments[0] === 'empty';
+        return {
+          repo,
+          relPath: segments.slice(1).join('/'),
+          isSnapshotOrEmpty: true,
+          isEmptyPlaceholder,
+          ...(!isEmptyPlaceholder ? { snapshotSlot: segments[0] } : {}),
+        };
+      }
+      return null;
     }
+  }
+
+  let snapshotPaths: SnapshotPaths[] = [];
+  try {
+    snapshotPaths = await listSnapshotPaths(repo, cfg);
+  } catch {
+    snapshotPaths = [];
+  }
+
+  for (const paths of snapshotPaths) {
+    const relInDir = relativeInside(paths.dir, fsPath);
+    if (relInDir) {
+      return {
+        repo,
+        relPath: relInDir,
+        isSnapshotOrEmpty: true,
+        isEmptyPlaceholder: false,
+        snapshotSlot: path.basename(paths.dir),
+      };
+    }
+    const relInEmpty = relativeInside(path.join(paths.root, 'empty'), fsPath);
+    if (relInEmpty) {
+      return {
+        repo,
+        relPath: relInEmpty,
+        isSnapshotOrEmpty: true,
+        isEmptyPlaceholder: true,
+      };
+    }
+  }
+
+  const baseEmpty = path.join(resolveSnapshotPaths(repo, 'base', cfg.snapshotDirTemplate).root, 'empty');
+  const relInBaseEmpty = relativeInside(baseEmpty, fsPath);
+  if (relInBaseEmpty) {
+    return {
+      repo,
+      relPath: relInBaseEmpty,
+      isSnapshotOrEmpty: true,
+      isEmptyPlaceholder: true,
+    };
   }
 
   return null;

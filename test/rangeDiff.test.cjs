@@ -11,7 +11,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { parseRangeDiff, relationshipLabel, splitPairPatches } = require('../out/core/rangeDiff.js');
+const {
+  findRangeDiffFileAtLine,
+  findRangeDiffLineInText,
+  parseRangeDiff,
+  relationshipLabel,
+  splitPairPatches,
+} = require('../out/core/rangeDiff.js');
 const { rangeDiff } = require('../out/core/git.js');
 const { cleanup, createRepo, rebaseOntoUpstream } = require('./fixtures/make-repo.cjs');
 
@@ -173,6 +179,85 @@ test('splitPairPatches matches the real "range-diff --patch" output', async (t) 
   const equalIndex = pairs.findIndex((pair) => pair.relation === '=');
   assert.ok(equalIndex >= 0);
   assert.equal(chunks[equalIndex].patch, '', 'an unmodified pair has no patch and must not throw');
+});
+
+test('findRangeDiffFileAtLine resolves @@, ## section headers, renames and skips pseudo-sections', () => {
+  const sample = [
+    '1:  aaaaaaa ! 1:  bbbbbbb feat: update files',
+    '    @@ Metadata',
+    '      ## Commit message ##',
+    '         feat: update files',
+    '    -    old body',
+    '    +    new body',
+    '      ## src/core/git.ts ##',
+    '    + @@ -10,4 +14,5 @@',
+    '      const x = 1;',
+    '    ++const y = 2;',
+    '    @@ src/{old.ts => new.ts}',
+    '     +added',
+    '    @@ docs/readme.md (new)',
+    '     +hello',
+    '    + ## extra/added.txt (new) ##',
+    '    +@@',
+    '    ++fresh line',
+  ].join('\n');
+
+  // Cursor on pair header skips Metadata / Commit message and resolves first real file
+  assert.deepEqual(findRangeDiffFileAtLine(sample, 0), { newPath: 'src/core/git.ts' });
+  // Cursor inside Metadata / Commit message returns null instead of treating them as filenames
+  assert.equal(findRangeDiffFileAtLine(sample, 1), null);
+  assert.equal(findRangeDiffFileAtLine(sample, 4), null);
+  // Cursor below inner hunk header resolves file + inner hunk line
+  assert.deepEqual(findRangeDiffFileAtLine(sample, 9), { newPath: 'src/core/git.ts', line: 14 });
+  // Brace rename resolves both newPath and oldPath
+  const renamed = findRangeDiffFileAtLine(sample, 11);
+  assert.equal(renamed.newPath, 'src/new.ts');
+  assert.equal(renamed.oldPath, 'src/old.ts');
+  // `(new)` suffix is stripped cleanly
+  const docs = findRangeDiffFileAtLine(sample, 13);
+  assert.equal(docs.newPath, 'docs/readme.md');
+  // Newly added file under `+ ## ... ##` resolves to the new file, not the previous `@@` section
+  const added = findRangeDiffFileAtLine(sample, 16);
+  assert.equal(added.newPath, 'extra/added.txt');
+  assert.equal(added.anchor?.lineText, 'fresh line');
+});
+
+test('findRangeDiffFileAtLine + findRangeDiffLineInText locate the exact line in real range-diff output', async (t) => {
+  const repo = await createRepo({ initialCommit: false });
+  t.after(() => cleanup(repo));
+
+  const ranges = await rebaseOntoUpstream(repo);
+  const output = await rangeDiff(
+    repo.repoInfo,
+    { base: ranges.oldBase, tip: ranges.oldTip },
+    { base: ranges.newBase, tip: ranges.newTip },
+    { patch: true },
+  );
+
+  const lines = output.split(/\r?\n/);
+  const resolvedLineIndex = lines.findIndex((line) => line.includes('line05-resolved'));
+  assert.ok(resolvedLineIndex >= 0, `expected resolved line in:\n${output}`);
+
+  const target = findRangeDiffFileAtLine(output, resolvedLineIndex);
+  assert.ok(target);
+  assert.equal(target.newPath, 'shared.txt');
+  assert.ok(target.anchor, 'real range-diff without inner line numbers should provide a line anchor');
+
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const worktreeText = fs.readFileSync(path.join(repo.repoInfo.root, 'shared.txt'), 'utf8');
+  const locatedLine = findRangeDiffLineInText(worktreeText, target.anchor);
+  assert.equal(locatedLine, 5, 'should jump directly to line 5 (line05-resolved) in shared.txt');
+});
+
+test('findRangeDiffLineInText disambiguates duplicate lines using surrounding context', () => {
+  const fileText = ['function a() {', '  return 1;', '}', 'function b() {', '  return 1;', '}'].join('\n');
+  const line = findRangeDiffLineInText(fileText, {
+    lineText: '  return 1;',
+    before: ['function b() {'],
+    after: ['}'],
+  });
+  assert.equal(line, 5);
 });
 
 test('relationshipLabel maps every relation and falls back to "unknown"', () => {

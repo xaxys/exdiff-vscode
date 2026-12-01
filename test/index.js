@@ -15,7 +15,12 @@
 require('./paths.test.cjs');
 require('./settings.test.cjs');
 require('./git.test.cjs');
+require('./lineMap.test.cjs');
+require('./definition.test.cjs');
 require('./rangeDiff.test.cjs');
+require('./review.test.cjs');
+require('./comments.test.cjs');
+require('./worktree.test.cjs');
 require('./snapshot.test.cjs');
 require('./maintenance.test.cjs');
 require('./i18n.test.cjs');

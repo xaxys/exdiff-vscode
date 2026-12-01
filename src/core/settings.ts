@@ -16,6 +16,8 @@ export const DEFAULT_CONFIG: ExDiffConfig = Object.freeze({
   gitPath: 'git',
   maxFilesInTree: 2000,
   snapshotRetentionDays: 7,
+  readonlySnapshots: true,
+  reviewWorktreeDir: '',
 });
 
 const AUTO_ATTACH_VALUES = ['ask', 'always', 'never'] as const;
@@ -36,6 +38,8 @@ const SETTING_KEYS = {
   gitPath: ['exdiff.gitPath', 'gitPath'],
   maxFilesInTree: ['exdiff.maxFilesInTree', 'maxFilesInTree'],
   snapshotRetentionDays: ['exdiff.snapshotRetentionDays', 'snapshotRetentionDays'],
+  readonlySnapshots: ['exdiff.readonlySnapshots', 'readonlySnapshots'],
+  reviewWorktreeDir: ['exdiff.reviewWorktreeDir', 'reviewWorktreeDir'],
 } as const;
 
 /**
@@ -54,6 +58,14 @@ export function readConfig(src: ConfigSource): ExDiffConfig {
       lookup(src, SETTING_KEYS.snapshotRetentionDays),
       DEFAULT_CONFIG.snapshotRetentionDays,
     ),
+    readonlySnapshots: booleanValue(
+      lookup(src, SETTING_KEYS.readonlySnapshots),
+      DEFAULT_CONFIG.readonlySnapshots,
+    ),
+    reviewWorktreeDir: trimmedString(
+      lookup(src, SETTING_KEYS.reviewWorktreeDir),
+      DEFAULT_CONFIG.reviewWorktreeDir,
+    ),
   };
 }
 
@@ -71,6 +83,11 @@ function nonEmptyString(value: unknown, fallback: string): string {
   return trimmed.length > 0 ? trimmed : fallback;
 }
 
+function trimmedString(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  return value.trim();
+}
+
 function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
   return typeof value === 'string' && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
 }
@@ -85,4 +102,8 @@ function nonNegativeInteger(value: unknown, fallback: number): number {
   const parsed =
     typeof value === 'number' ? value : typeof value === 'string' ? Number.parseInt(value, 10) : Number.NaN;
   return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallback;
+}
+
+function booleanValue(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
 }

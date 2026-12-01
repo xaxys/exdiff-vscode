@@ -12,6 +12,7 @@ import type {
   RepoInfo,
 } from './types';
 import { GitError } from './types';
+import { readRepoState } from './state';
 
 /** 64 MiB is plenty for `--name-status -z` / `--numstat -z` on huge change sets. */
 const DEFAULT_MAX_BUFFER = 64 * 1024 * 1024;
@@ -266,10 +267,37 @@ async function nearestBranchFork(repo: RepoInfo, gitPath?: string): Promise<Reso
   const branch = await currentBranch(repo, gitPath);
   const current = branch ? `refs/heads/${branch}` : '';
   const seen = new Set<string>();
-  let best: { ref: string; sha: string; distance: number } | null = null;
+  const refCandidates: string[] = [];
 
   for (const raw of refs.stdout.split(/\r?\n/)) {
     const ref = raw.trim();
+    if (ref) refCandidates.push(ref);
+  }
+
+  // Always include well-known default branches even in large repositories with
+  // more than 50 active branches so detached PR/branch checkouts do not miss them.
+  for (const fallback of [
+    'refs/remotes/origin/HEAD',
+    'refs/remotes/upstream/HEAD',
+    'refs/remotes/origin/main',
+    'refs/remotes/origin/master',
+    'refs/remotes/upstream/main',
+    'refs/remotes/upstream/master',
+    'refs/heads/main',
+    'refs/heads/master',
+  ]) {
+    if (fallback.endsWith('/HEAD')) {
+      const sym = await execGit(['symbolic-ref', '--quiet', fallback], { cwd: repo.root, gitPath });
+      const resolved = sym.exitCode === 0 ? sym.stdout.trim() : '';
+      if (resolved) refCandidates.push(resolved);
+    } else {
+      refCandidates.push(fallback);
+    }
+  }
+
+  let best: { ref: string; sha: string; distance: number } | null = null;
+
+  for (const ref of refCandidates) {
     if (!ref || ref === current || ref.endsWith('/HEAD') || seen.has(ref)) continue;
     seen.add(ref);
 
@@ -295,13 +323,54 @@ async function nearestBranchFork(repo: RepoInfo, gitPath?: string): Promise<Reso
 }
 
 /**
+ * Resolves a review base hint stored in `<repo.gitdir>/exdiff-state.json`.
+ *
+ * - In a linked worktree (`gitdir !== commondir`), the hint applies for the
+ *   lifetime of that review worktree.
+ * - In the main repository, the hint only applies while the repository is still
+ *   on the checked-out review branch or detached review commit (or a descendant
+ *   commit on that same detached review), so switching back to another branch
+ *   automatically restores normal `auto` detection.
+ */
+async function reviewHintBase(repo: RepoInfo, gitPath?: string): Promise<ResolvedBase | null> {
+  const state = await readRepoState(repo);
+  const review = state.review;
+  if (!review || !review.baseRef || review.baseRef === 'auto') return null;
+
+  const isLinkedWorktree = normalizeFsPath(repo.gitdir) !== normalizeFsPath(repo.commondir);
+  if (!isLinkedWorktree) {
+    const branch = await currentBranch(repo, gitPath);
+    if (review.branch) {
+      if (branch !== review.branch) return null;
+    } else {
+      if (branch !== null) return null;
+      if (review.headSha) {
+        const head = await headSha(repo, gitPath);
+        if (!head) return null;
+        if (head !== review.headSha && !(await isAncestor(repo, review.headSha, 'HEAD', gitPath))) {
+          return null;
+        }
+      }
+    }
+  }
+
+  return await resolveBaseRef(repo, review.baseRef, gitPath);
+}
+
+function normalizeFsPath(value: string): string {
+  const resolved = path.resolve(value);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/**
  * Resolves `exdiff.baseRef` to a commit and, when possible, the merge-base
  * (fork point) with `HEAD`.
  *
- * `auto` uses the current branch's creation reflog (`branch: Created from …`),
- * then the nearest merge-base among local/remote branches, then `HEAD~1`. An
- * explicit ref is used as-is; `sha` is its merge-base with `HEAD` (or its tip
- * when the histories are unrelated).
+ * `auto` checks `<repo.gitdir>/exdiff-state.json` for a recorded review base
+ * hint first, then reads the current branch's creation reflog
+ * (`branch: Created from …`), then the nearest merge-base among local/remote
+ * branches, then `HEAD~1`. An explicit ref is used as-is; `sha` is its
+ * merge-base with `HEAD` (or its tip when the histories are unrelated).
  */
 export async function resolveBase(
   repo: RepoInfo,
@@ -310,6 +379,9 @@ export async function resolveBase(
 ): Promise<ResolvedBase | null> {
   const requested = configuredRef.trim() || 'auto';
   if (requested !== 'auto') return await resolveBaseRef(repo, requested, gitPath);
+
+  const reviewBase = await reviewHintBase(repo, gitPath);
+  if (reviewBase) return reviewBase;
 
   const created = await creationFork(repo, gitPath);
   if (created) {
@@ -415,26 +487,30 @@ export function parseReflog(stdout: string): ReflogEntry[] {
 }
 
 /**
- * Compares two commits or trees.
- * Status comes from `--name-status -z`, line counts from `--numstat -z`, joined by target path.
+ * Compares two commits or trees and returns both the changed file list and a
+ * per-file diff signature (`status|oldPath|oldMode|newMode|oldBlob|newBlob`).
+ *
+ * Uses `--raw -z --no-abbrev` instead of `--name-status -z` so blob SHAs and
+ * modes come along in the exact same Git call with no extra subprocess.
  */
-export async function changedFiles(
+export async function changedFilesWithSignatures(
   repo: RepoInfo,
   from: string,
   to: string,
   gitPath?: string,
-): Promise<ChangedFile[]> {
+): Promise<{ files: ChangedFile[]; signatures: Map<string, string> }> {
   const opts: GitOptions = { cwd: repo.root, gitPath };
-  const nameStatusOut = await gitOrThrow(
-    ['diff', '--name-status', '-z', '--find-renames', '--no-color', from, to],
-    opts,
-  );
-  const numstatOut = await gitOrThrow(['diff', '--numstat', '-z', '--find-renames', '--no-color', from, to], opts);
+  const [rawOut, numstatOut] = await Promise.all([
+    gitOrThrow(['diff', '--raw', '-z', '--no-abbrev', '--find-renames', '--no-color', from, to], opts),
+    gitOrThrow(['diff', '--numstat', '-z', '--find-renames', '--no-color', from, to], opts),
+  ]);
 
-  const statuses = parseNameStatus(nameStatusOut);
+  const rawEntries = parseRawDiff(rawOut);
   const stats = parseNumstat(numstatOut);
+  const signatures = new Map<string, string>();
 
-  return statuses.map((entry) => {
+  const files: ChangedFile[] = rawEntries.map((entry) => {
+    signatures.set(entry.newPath, entry.signature);
     const stat = stats.get(entry.newPath);
     return {
       status: entry.status,
@@ -444,6 +520,21 @@ export async function changedFiles(
       deletions: stat ? stat.deletions : null,
     };
   });
+
+  return { files, signatures };
+}
+
+/**
+ * Compares two commits or trees.
+ * Status comes from `--raw -z`, line counts from `--numstat -z`, joined by target path.
+ */
+export async function changedFiles(
+  repo: RepoInfo,
+  from: string,
+  to: string,
+  gitPath?: string,
+): Promise<ChangedFile[]> {
+  return (await changedFilesWithSignatures(repo, from, to, gitPath)).files;
 }
 
 /** `git write-tree` for the current index. Writes an object, but touches no ref/index/worktree. */
@@ -633,37 +724,55 @@ function describeRef(sha: string, date: string, subject: string): string {
   return [shortSha, when, trimmedSubject].filter((part) => part.length > 0).join(' · ');
 }
 
-interface NameStatusEntry {
+interface RawDiffEntry {
   status: FileStatus;
   oldPath?: string;
   newPath: string;
+  signature: string;
 }
 
-function parseNameStatus(stdout: string): NameStatusEntry[] {
+const RAW_DIFF_HEADER = /^:(\d+)\s+(\d+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([A-Za-z]\d*)$/;
+
+function parseRawDiff(stdout: string): RawDiffEntry[] {
   const tokens = splitNul(stdout);
-  const entries: NameStatusEntry[] = [];
+  const entries: RawDiffEntry[] = [];
   let i = 0;
 
   while (i < tokens.length) {
-    const statusToken = tokens[i++];
-    const status = toFileStatus(statusToken);
-    if (!status) {
-      throw new Error(`Unexpected token in "git diff --name-status -z" output: ${JSON.stringify(statusToken)}`);
+    const header = tokens[i++];
+    const match = RAW_DIFF_HEADER.exec(header);
+    const status = match ? toFileStatus(match[5]) : null;
+    if (!match || !status) {
+      throw new Error(`Unexpected token in "git diff --raw -z" output: ${JSON.stringify(header)}`);
     }
+
+    const oldMode = match[1];
+    const newMode = match[2];
+    const oldBlob = match[3];
+    const newBlob = match[4];
 
     if (status === 'R' || status === 'C') {
       const oldPath = tokens[i++];
       const newPath = tokens[i++];
       if (oldPath === undefined || newPath === undefined) {
-        throw new Error('Truncated rename/copy record in "git diff --name-status -z" output');
+        throw new Error('Truncated rename/copy record in "git diff --raw -z" output');
       }
-      entries.push({ status, oldPath, newPath });
+      entries.push({
+        status,
+        oldPath,
+        newPath,
+        signature: `${status}|${oldPath}|${oldMode}|${newMode}|${oldBlob}|${newBlob}`,
+      });
     } else {
       const newPath = tokens[i++];
       if (newPath === undefined) {
-        throw new Error('Truncated record in "git diff --name-status -z" output');
+        throw new Error('Truncated record in "git diff --raw -z" output');
       }
-      entries.push({ status, newPath });
+      entries.push({
+        status,
+        newPath,
+        signature: `${status}||${oldMode}|${newMode}|${oldBlob}|${newBlob}`,
+      });
     }
   }
   return entries;

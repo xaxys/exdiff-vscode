@@ -1,29 +1,61 @@
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 
 import type { ChangedFile, ExDiffConfig, RepoInfo } from '../core/types';
+import {
+  deduplicateDefinitions,
+  type DefinitionCandidate,
+  type DefinitionSlotPreferences,
+} from '../core/definition';
 import { headSha, reflogEntries, resolveBase, revParse, writeTreeFromIndex, type ResolvedBase } from '../core/git';
-import { ensureSnapshot } from '../core/snapshot';
-import { OPEN_CHANGED_FILE_COMMAND, type ChangesView } from './changesView';
+import { mapFileLine, mapFileLines } from '../core/lineMap';
+import { findRangeDiffFileAtLine, findRangeDiffLineInText } from '../core/rangeDiff';
+import { ensureSnapshot, restoreSnapshotFile } from '../core/snapshot';
+import {
+  isChangesFileNode,
+  isChangesFolderNode,
+  isChangesViewedGroupNode,
+  OPEN_CHANGED_FILE_COMMAND,
+  TOGGLE_VIEWED_GROUP_COMMAND,
+  type ChangesLayout,
+  type ChangesView,
+  type ChangesViewMode,
+} from './changesView';
+import { isExDiffComment, type CommentManager } from './commentManager';
 import { diffTitle, openFileDiff, type Comparison, type Side } from './diff';
 import { info, registerCommand, shortErrorMessage, warn } from './errors';
 import type { UiHost } from './host';
 import { findStaleSnapshots, pruneStaleSnapshots } from './maintenance';
 import { withExProgress } from './progress';
-import { OPEN_RANGE_COMMAND, type RebaseView } from './rebaseView';
+import { OPEN_RANGE_COMMAND, RANGE_SCHEME, type RebaseView } from './rebaseView';
 import { compareRefs, pickBaseRef, swapSides } from './refPicker';
+import {
+  checkoutForReview,
+  manageWorktrees,
+  openWorktreeNode,
+  removeWorktreeNode,
+} from './reviewCheckout';
 import {
   activeFileUri,
   fileExists,
   resolveActiveRepo,
   resolveInside,
+  resolveSourceFile,
   resolveTarget,
   type FileTarget,
+  type ResolvedSourceFile,
 } from './repo';
 import { normalize } from './snapshots';
 import { attachSnapshots, cleanSnapshots, detachSnapshots, ensureAttached } from './workspaceFolders';
+import {
+  isWorktreeNode,
+  OPEN_WORKTREE_NODE_COMMAND,
+  type WorktreesView,
+} from './worktreesView';
 
 /**
- * Registers every command contributed in `package.json` plus the two internal
+ * Registers every command contributed in `package.json` plus the internal
  * commands used by the tree items. All handlers share the error wrapper from
  * `errors.ts` (red notification + "Show Details" → output channel).
  */
@@ -32,8 +64,45 @@ export function registerCommands(
   changesView: ChangesView,
   amendView: ChangesView,
   rebaseView: RebaseView,
+  worktreesView: WorktreesView,
+  commentManager: CommentManager,
 ): void {
   const { context, output } = host;
+
+  let lastInteractedMode: ChangesViewMode = 'base';
+  const viewForMode = (mode: ChangesViewMode): ChangesView =>
+    mode === 'amend' ? amendView : changesView;
+  context.subscriptions.push(
+    changesView.onDidInteract((mode) => {
+      lastInteractedMode = mode;
+    }),
+    amendView.onDidInteract((mode) => {
+      lastInteractedMode = mode;
+    }),
+  );
+
+  const resolveReviewView = (arg?: unknown): ChangesView => {
+    if (isChangesFileNode(arg) || isChangesFolderNode(arg) || isChangesViewedGroupNode(arg)) {
+      return viewForMode(arg.mode);
+    }
+    if (isActiveTabAmendDiff()) return amendView;
+    if (lastInteractedMode === 'amend' && amendView.isVisible()) return amendView;
+    if (amendView.isVisible() && !changesView.isVisible()) return amendView;
+    if (!changesView.hasFiles() && amendView.hasFiles()) return amendView;
+    return changesView;
+  };
+
+  const applyLayout = async (layout: ChangesLayout): Promise<void> => {
+    await Promise.all([changesView.setLayout(layout), amendView.setLayout(layout)]);
+    await vscode.commands.executeCommand('setContext', 'exdiff.changesLayout', layout);
+  };
+  void vscode.commands.executeCommand('setContext', 'exdiff.changesLayout', changesView.getLayout());
+
+  const applyFoldViewed = async (fold: boolean): Promise<void> => {
+    await Promise.all([changesView.setFoldViewed(fold), amendView.setFoldViewed(fold)]);
+    await vscode.commands.executeCommand('setContext', 'exdiff.foldViewed', fold);
+  };
+  void vscode.commands.executeCommand('setContext', 'exdiff.foldViewed', changesView.getFoldViewed());
 
   registerCommand<[vscode.Uri | undefined, vscode.Uri[] | undefined]>(
     context,
@@ -67,6 +136,250 @@ export function registerCommands(
     await openBaseSide(host, uri);
   });
 
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.openInWorkingTree',
+    async (arg) => await openInWorkingTree(host, rebaseView, arg),
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.goToDefinitionInDiff',
+    async (arg) => await goToDefinitionInDiff(host, changesView, amendView, resolveReviewView, arg),
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.openChangedFile',
+    async (arg) => {
+      if (isChangesFileNode(arg)) {
+        await viewForMode(arg.mode).openFile(arg.comparison, arg.file);
+      }
+    },
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.markFileViewed',
+    async (arg) => await setFileViewed(host, changesView, amendView, arg, true),
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.markFileUnviewed',
+    async (arg) => await setFileViewed(host, changesView, amendView, arg, false),
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.markViewedAndNext',
+    async (arg) => await markViewedAndOpenNext(host, changesView, amendView, arg),
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.openNextUnviewed',
+    async (arg) => await openNextUnviewed(host, changesView, amendView, resolveReviewView, arg),
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.markFolderViewed',
+    async (arg) => {
+      if (isChangesFolderNode(arg)) {
+        await viewForMode(arg.mode).markFilesViewed(
+          arg.files.map((file) => file.newPath),
+          true,
+        );
+      }
+    },
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.unmarkFolderViewed',
+    async (arg) => {
+      if (isChangesFolderNode(arg)) {
+        await viewForMode(arg.mode).markFilesViewed(
+          arg.files.map((file) => file.newPath),
+          false,
+        );
+      }
+    },
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.markAllViewed',
+    async (arg) => {
+      await resolveReviewView(arg).markAllViewed();
+    },
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.clearViewedMarks',
+    async (arg) => {
+      await resolveReviewView(arg).clearViewedMarks();
+    },
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.highlightFile',
+    async (arg) => await setFileHighlighted(host, changesView, amendView, arg, true),
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.unhighlightFile',
+    async (arg) => await setFileHighlighted(host, changesView, amendView, arg, false),
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.clearHighlights',
+    async (arg) => {
+      await resolveReviewView(arg).clearHighlights();
+    },
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.addReviewComment',
+    async (arg) => await addReviewComment(commentManager, arg),
+  );
+
+  registerCommand<[vscode.CommentReply]>(
+    context,
+    output,
+    'exdiff.submitReviewComment',
+    async (reply) => {
+      if (reply && reply.thread) {
+        await commentManager.submitReply(reply);
+      }
+    },
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.editReviewComment',
+    (arg) => {
+      if (isExDiffComment(arg)) commentManager.startEditComment(arg);
+    },
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.saveReviewComment',
+    async (arg) => {
+      if (isExDiffComment(arg)) await commentManager.saveEditedComment(arg);
+    },
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.cancelEditReviewComment',
+    (arg) => {
+      if (isExDiffComment(arg)) commentManager.cancelEditComment(arg);
+    },
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.deleteReviewComment',
+    async (arg) => {
+      if (isExDiffComment(arg)) await commentManager.deleteComment(arg);
+    },
+  );
+
+  registerCommand<[vscode.CommentThread]>(
+    context,
+    output,
+    'exdiff.deleteReviewThread',
+    async (thread) => {
+      if (thread && Array.isArray(thread.comments)) {
+        await commentManager.deleteThread(thread);
+      }
+    },
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.clearFileComments',
+    async (arg) => await clearFileComments(host, commentManager, arg),
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.clearAllComments',
+    async (arg) => await clearAllComments(host, commentManager, resolveReviewView, arg),
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.exportComments',
+    async (arg) => await exportComments(host, commentManager, resolveReviewView, arg, 'editor'),
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.exportCommentsToClipboard',
+    async (arg) => await exportComments(host, commentManager, resolveReviewView, arg, 'clipboard'),
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
+    'exdiff.restoreSnapshotFile',
+    async (arg) => await restoreActiveSnapshotFile(host, arg),
+  );
+
+  registerCommand(context, output, 'exdiff.foldViewed', async () => {
+    await applyFoldViewed(true);
+  });
+
+  registerCommand(context, output, 'exdiff.unfoldViewed', async () => {
+    await applyFoldViewed(false);
+  });
+
+  registerCommand(context, output, 'exdiff.toggleFoldViewed', async () => {
+    await applyFoldViewed(!changesView.getFoldViewed());
+  });
+
+  registerCommand(context, output, 'exdiff.viewAsTree', async () => {
+    await applyLayout('tree');
+  });
+
+  registerCommand(context, output, 'exdiff.viewAsList', async () => {
+    await applyLayout('list');
+  });
+
+  trackEditorContext(host, changesView, amendView, commentManager);
+
   registerCommand(context, output, 'exdiff.showChanges', async () => {
     await changesView.refresh();
     await vscode.commands.executeCommand('exdiff.changes.focus');
@@ -79,6 +392,42 @@ export function registerCommands(
 
   registerCommand(context, output, 'exdiff.compareRefs', async () => {
     await compareRefs(host, changesView);
+  });
+
+  registerCommand(context, output, 'exdiff.checkoutForReview', async () => {
+    await checkoutForReview(host, changesView, worktreesView);
+  });
+
+  registerCommand(context, output, 'exdiff.manageWorktrees', async () => {
+    await manageWorktrees(host, worktreesView);
+  });
+
+  registerCommand<[unknown]>(context, output, 'exdiff.openWorktreeNewWindow', async (arg) => {
+    if (isWorktreeNode(arg) && !arg.worktree.prunable) {
+      await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(arg.worktree.path), {
+        forceNewWindow: true,
+      });
+    }
+  });
+
+  registerCommand<[unknown]>(context, output, 'exdiff.openWorktreeCurrentWindow', async (arg) => {
+    if (isWorktreeNode(arg) && !arg.worktree.prunable) {
+      await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(arg.worktree.path), {
+        forceNewWindow: false,
+      });
+    }
+  });
+
+  registerCommand<[unknown]>(context, output, 'exdiff.removeWorktreeItem', async (arg) => {
+    if (isWorktreeNode(arg)) {
+      await removeWorktreeNode(host, arg, worktreesView);
+    }
+  });
+
+  registerCommand<[unknown]>(context, output, OPEN_WORKTREE_NODE_COMMAND, async (arg) => {
+    if (isWorktreeNode(arg)) {
+      await openWorktreeNode(arg);
+    }
   });
 
   registerCommand(context, output, 'exdiff.showRebaseChanges', async () => {
@@ -97,6 +446,7 @@ export function registerCommands(
     await changesView.refresh();
     await amendView.refresh();
     await rebaseView.refresh();
+    await worktreesView.refresh();
   });
 
   registerCommand(context, output, 'exdiff.attachSnapshots', async () => {
@@ -143,11 +493,20 @@ export function registerCommands(
     );
   });
 
-  registerCommand<[Comparison, ChangedFile]>(
+  registerCommand<[Comparison, ChangedFile, ChangesViewMode | undefined]>(
     context,
     output,
     OPEN_CHANGED_FILE_COMMAND,
-    async (comparison, file) => await changesView.openFile(comparison, file),
+    async (comparison, file, mode) => await viewForMode(mode ?? 'base').openFile(comparison, file),
+  );
+
+  registerCommand<[ChangesViewMode | undefined]>(
+    context,
+    output,
+    TOGGLE_VIEWED_GROUP_COMMAND,
+    (mode) => {
+      viewForMode(mode ?? 'base').toggleViewedGroupExpanded();
+    },
   );
 
   registerCommand<[number | null | undefined]>(
@@ -421,6 +780,1069 @@ async function openBaseSide(host: UiHost, uri: vscode.Uri | undefined): Promise<
   await ensureAttached(host.context, target.repo, paths, cfg);
 }
 
+// --- ExDiff: Open File in Working Tree -----------------------------------
+
+async function openInWorkingTree(
+  host: UiHost,
+  rebaseView: RebaseView,
+  arg: unknown,
+): Promise<void> {
+  if (isChangesFileNode(arg)) {
+    const worktreePath = await resolveExistingWorktreeFile(
+      arg.comparison.repo,
+      arg.file.newPath,
+      arg.file.oldPath,
+    );
+    if (!worktreePath) {
+      await info(vscode.l10n.t('ExDiff: {0} does not exist in the working tree', arg.file.newPath));
+      return;
+    }
+    await openWorktreeDocument(worktreePath);
+    return;
+  }
+
+  const editorContext = resolveEditorContext(arg);
+  if (!editorContext) {
+    await warn(vscode.l10n.t('ExDiff: No file is open'));
+    return;
+  }
+
+  const { sourceUri, editor, pairedDiffUri } = editorContext;
+  const cfg = host.getConfig();
+
+  if (sourceUri.scheme === RANGE_SCHEME) {
+    const repo = rebaseView.getRepo() ?? (await resolveActiveRepo(cfg));
+    if (!repo) {
+      await warn(notInRepo());
+      return;
+    }
+
+    const doc = editor?.document ?? (await vscode.workspace.openTextDocument(sourceUri));
+    const cursorLine = editor ? effectiveSourceSelection(editor).active.line : 0;
+    const target = findRangeDiffFileAtLine(doc.getText(), cursorLine);
+    if (!target) {
+      await info(vscode.l10n.t('ExDiff: Move the cursor onto a file patch in the range diff first'));
+      return;
+    }
+
+    const worktreePath = await resolveExistingWorktreeFile(repo, target.newPath, target.oldPath);
+    if (!worktreePath) {
+      await info(vscode.l10n.t('ExDiff: {0} does not exist in the working tree', target.newPath));
+      return;
+    }
+
+    const worktreeDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(worktreePath));
+    let targetLine1 = target.line;
+    if (targetLine1 === undefined && target.anchor) {
+      targetLine1 = findRangeDiffLineInText(worktreeDoc.getText(), target.anchor) ?? undefined;
+    }
+
+    const selection =
+      targetLine1 !== undefined
+        ? new vscode.Selection(Math.max(0, targetLine1 - 1), 0, Math.max(0, targetLine1 - 1), 0)
+        : undefined;
+    await showWorktreeDocument(worktreeDoc, selection);
+    return;
+  }
+
+  const resolved = await resolveSourceFile(sourceUri, cfg);
+  if (!resolved) {
+    await warn(notInRepo());
+    return;
+  }
+
+  let worktreePath = await resolveExistingWorktreeFile(resolved.repo, resolved.relPath);
+  if (!worktreePath && pairedDiffUri && pairedDiffUri.scheme === 'file') {
+    const pairedResolved = await resolveSourceFile(pairedDiffUri, cfg);
+    if (pairedResolved && normalize(pairedResolved.repo.root) === normalize(resolved.repo.root)) {
+      worktreePath = await resolveExistingWorktreeFile(resolved.repo, pairedResolved.relPath);
+    }
+  }
+
+  if (!worktreePath) {
+    await info(vscode.l10n.t('ExDiff: {0} does not exist in the working tree', resolved.relPath));
+    return;
+  }
+
+  if (!editor || resolved.isEmptyPlaceholder) {
+    await openWorktreeDocument(worktreePath);
+    return;
+  }
+
+  const sourceSelection = effectiveSourceSelection(editor);
+  if (!resolved.isSnapshotOrEmpty && normalize(sourceUri.fsPath) === normalize(worktreePath)) {
+    await openWorktreeDocument(worktreePath, sourceSelection);
+    return;
+  }
+
+  const activeLine1Source = sourceSelection.active.line + 1;
+  const anchorLine1Source = sourceSelection.anchor.line + 1;
+
+  let activeLine1: number;
+  let anchorLine1: number;
+  let anchorChar = sourceSelection.active.character;
+  if (!sourceSelection.isEmpty) {
+    anchorChar = sourceSelection.anchor.character;
+    if (anchorLine1Source !== activeLine1Source) {
+      [anchorLine1, activeLine1] = await mapFileLines(
+        sourceUri.fsPath,
+        worktreePath,
+        [anchorLine1Source, activeLine1Source],
+        cfg.gitPath,
+      );
+    } else {
+      activeLine1 = await mapFileLine(sourceUri.fsPath, worktreePath, activeLine1Source, cfg.gitPath);
+      anchorLine1 = activeLine1;
+    }
+  } else {
+    activeLine1 = await mapFileLine(sourceUri.fsPath, worktreePath, activeLine1Source, cfg.gitPath);
+    anchorLine1 = activeLine1;
+  }
+
+  const mappedSelection = new vscode.Selection(
+    anchorLine1 - 1,
+    anchorChar,
+    activeLine1 - 1,
+    sourceSelection.active.character,
+  );
+  await openWorktreeDocument(worktreePath, mappedSelection);
+}
+
+// --- ExDiff: Go to Definition in Diff ------------------------------------
+
+interface NormalizedDefinitionLocation {
+  uri: vscode.Uri;
+  range: vscode.Range;
+}
+
+interface ResolvedDefinitionTarget {
+  uri: vscode.Uri;
+  range: vscode.Range;
+  resolved: ResolvedSourceFile | null;
+  matchedView?: ChangesView;
+  matchedComparison?: Comparison;
+  matchedFile?: ChangedFile;
+}
+
+async function goToDefinitionInDiff(
+  host: UiHost,
+  changesView: ChangesView,
+  amendView: ChangesView,
+  resolveView: (arg?: unknown) => ChangesView,
+  arg: unknown,
+): Promise<void> {
+  const activeEditor = vscode.window.activeTextEditor;
+  const editor = isUri(arg)
+    ? activeEditor && uriEquals(activeEditor.document.uri, arg)
+      ? activeEditor
+      : findVisibleEditor(arg) ?? activeEditor
+    : activeEditor ?? resolveEditorContext(arg)?.editor;
+
+  if (!editor) {
+    await warn(vscode.l10n.t('ExDiff: No file is open'));
+    return;
+  }
+
+  const rawLocations = await vscode.commands.executeCommand<
+    (vscode.Location | vscode.LocationLink)[] | undefined
+  >('vscode.executeDefinitionProvider', editor.document.uri, editor.selection.active);
+
+  const locations = normalizeDefinitionResults(rawLocations);
+  if (locations.length === 0) {
+    await info(vscode.l10n.t('ExDiff: No definition found at the cursor'));
+    return;
+  }
+
+  const cfg = host.getConfig();
+  const sourceCache = new Map<string, ResolvedSourceFile | null>();
+  const resolveCached = async (uri: vscode.Uri): Promise<ResolvedSourceFile | null> => {
+    if (uri.scheme !== 'file') return null;
+    const key = normalize(uri.fsPath);
+    if (sourceCache.has(key)) return sourceCache.get(key) ?? null;
+    const resolved = await resolveSourceFile(uri, cfg);
+    sourceCache.set(key, resolved);
+    return resolved;
+  };
+
+  const sourceResolved = await resolveCached(editor.document.uri);
+  const candidateViews = await resolveDefinitionViews(
+    editor.document.uri,
+    sourceResolved,
+    resolveCached,
+    changesView,
+    amendView,
+    resolveView,
+  );
+
+  const candidates: DefinitionCandidate<ResolvedDefinitionTarget>[] = [];
+  for (const loc of locations) {
+    const resolved = await resolveCached(loc.uri);
+    let matchedView: ChangesView | undefined;
+    let matchedComparison: Comparison | undefined;
+    let matchedFile: ChangedFile | undefined;
+
+    if (resolved) {
+      for (const view of candidateViews) {
+        const comparison = view.getComparison();
+        if (!comparison) continue;
+        const file = view.findFile(resolved.repo.root, resolved.relPath);
+        if (file) {
+          matchedView = view;
+          matchedComparison = comparison;
+          matchedFile = file;
+          break;
+        }
+      }
+    }
+
+    const inDiff = Boolean(matchedFile);
+    const repoKey = resolved ? normalize(resolved.repo.root) : null;
+    const logicalPath = matchedFile
+      ? matchedFile.newPath
+      : resolved
+        ? resolved.relPath
+        : loc.uri.scheme === 'file'
+          ? normalize(loc.uri.fsPath)
+          : loc.uri.toString();
+
+    candidates.push({
+      repoKey,
+      logicalPath,
+      slot: resolved?.isSnapshotOrEmpty ? (resolved.snapshotSlot ?? null) : null,
+      isSnapshot: Boolean(resolved?.isSnapshotOrEmpty),
+      line: loc.range.start.line,
+      character: loc.range.start.character,
+      inDiff,
+      payload: {
+        uri: loc.uri,
+        range: loc.range,
+        resolved,
+        matchedView,
+        matchedComparison,
+        matchedFile,
+      },
+    });
+  }
+
+  const primaryComparison = candidateViews[0]?.getComparison() ?? null;
+  const prefs: DefinitionSlotPreferences = {
+    rightSlot: primaryComparison
+      ? primaryComparison.right.kind === 'snapshot'
+        ? primaryComparison.right.slot
+        : null
+      : undefined,
+    leftSlot: primaryComparison
+      ? primaryComparison.left.kind === 'snapshot'
+        ? primaryComparison.left.slot
+        : null
+      : undefined,
+    sourceSlot: sourceResolved
+      ? sourceResolved.isSnapshotOrEmpty
+        ? (sourceResolved.snapshotSlot ?? undefined)
+        : null
+      : undefined,
+  };
+
+  const deduped = deduplicateDefinitions(candidates, prefs);
+  if (deduped.length === 0) {
+    await info(vscode.l10n.t('ExDiff: No definition found at the cursor'));
+    return;
+  }
+
+  let chosen = deduped[0];
+  if (deduped.length > 1) {
+    const picked = await vscode.window.showQuickPick(
+      deduped.map((candidate) => {
+        const { uri, resolved, matchedComparison, matchedFile } = candidate.payload;
+        const line1 = candidate.line + 1;
+        const rawPath = matchedFile?.newPath ?? resolved?.relPath ?? uri.fsPath;
+        const posixPath = rawPath.replace(/\\/g, '/');
+        const baseName = path.posix.basename(posixPath) || rawPath;
+        const dirName = path.posix.dirname(posixPath);
+        const folderPrefix = dirName && dirName !== '.' ? dirName : '';
+        const diffLabel = matchedComparison
+          ? `${matchedComparison.leftLabel} ↔ ${matchedComparison.rightLabel}`
+          : undefined;
+        return {
+          label: `${candidate.inDiff ? '$(diff)' : '$(go-to-file)'} ${baseName}:${line1}`,
+          description: [folderPrefix, diffLabel].filter(Boolean).join(' · '),
+          candidate,
+        };
+      }),
+      {
+        placeHolder: vscode.l10n.t('Select definition to open'),
+      },
+    );
+    if (!picked) return;
+    chosen = picked.candidate;
+  }
+
+  const target = chosen.payload;
+  if (target.matchedView && target.matchedComparison && target.matchedFile) {
+    await target.matchedView.openFile(target.matchedComparison, target.matchedFile, {
+      revealLocation: {
+        uri: target.uri,
+        range: target.range,
+      },
+    });
+    await target.matchedView.revealFile(target.matchedFile.newPath);
+    return;
+  }
+
+  const doc = await vscode.workspace.openTextDocument(target.uri);
+  const pos = clampPosition(doc, target.range.start);
+  const selection = new vscode.Selection(pos, pos);
+  const shown = await vscode.window.showTextDocument(doc, {
+    preview: true,
+    selection,
+  });
+  shown.revealRange(selection, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+}
+
+function normalizeDefinitionResults(
+  raw: (vscode.Location | vscode.LocationLink)[] | undefined,
+): NormalizedDefinitionLocation[] {
+  if (!Array.isArray(raw)) return [];
+  const result: NormalizedDefinitionLocation[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    if ('targetUri' in entry && entry.targetUri) {
+      const range = entry.targetSelectionRange ?? entry.targetRange;
+      if (range) result.push({ uri: entry.targetUri, range });
+    } else if ('uri' in entry && entry.uri && entry.range) {
+      result.push({ uri: entry.uri, range: entry.range });
+    }
+  }
+  return result;
+}
+
+async function resolveDefinitionViews(
+  sourceUri: vscode.Uri,
+  sourceResolved: ResolvedSourceFile | null,
+  resolveCached: (uri: vscode.Uri) => Promise<ResolvedSourceFile | null>,
+  changesView: ChangesView,
+  amendView: ChangesView,
+  resolveView: (arg?: unknown) => ChangesView,
+): Promise<ChangesView[]> {
+  const diffTab = findDiffTabForUri(sourceUri);
+  if (diffTab) {
+    const orig = await resolveCached(diffTab.input.original);
+    const mod = await resolveCached(diffTab.input.modified);
+    const ordered: ChangesView[] =
+      resolveView(undefined) === amendView ? [amendView, changesView] : [changesView, amendView];
+
+    // Prefer an exact two-sided slot match first, then fall back to label/side
+    // matching for added/deleted files where one side is an empty placeholder.
+    const exactMatch = ordered.find((view) =>
+      diffMatchesComparison(orig, mod, view.getComparison(), true),
+    );
+    if (exactMatch) return [exactMatch];
+
+    const labelMatches = ordered.filter((view) => {
+      const comparison = view.getComparison();
+      return (
+        comparison !== null &&
+        diffMatchesComparison(orig, mod, comparison, false) &&
+        diffTab.label.includes(comparison.leftLabel)
+      );
+    });
+    if (labelMatches.length === 1) return labelMatches;
+
+    const partialMatches = ordered.filter((view) =>
+      diffMatchesComparison(orig, mod, view.getComparison(), false),
+    );
+    if (partialMatches.length === 1) return partialMatches;
+  }
+
+  if (sourceResolved?.snapshotSlot === 'amend') {
+    return [amendView, changesView];
+  }
+  const primary = resolveView(undefined);
+  return primary === amendView ? [amendView, changesView] : [changesView, amendView];
+}
+
+function diffMatchesComparison(
+  orig: ResolvedSourceFile | null,
+  mod: ResolvedSourceFile | null,
+  comparison: Comparison | null,
+  requireBothNonEmpty: boolean,
+): boolean {
+  if (!comparison) return false;
+  const repoRoot = orig?.repo.root ?? mod?.repo.root;
+  if (!repoRoot || normalize(repoRoot) !== normalize(comparison.repo.root)) return false;
+
+  const sideMatches = (resolved: ResolvedSourceFile | null, side: Side): boolean => {
+    if (!resolved) return false;
+    if (resolved.isEmptyPlaceholder) return !requireBothNonEmpty;
+    if (side.kind === 'worktree') return !resolved.isSnapshotOrEmpty;
+    return resolved.isSnapshotOrEmpty && resolved.snapshotSlot === side.slot;
+  };
+
+  if (!sideMatches(orig, comparison.left) || !sideMatches(mod, comparison.right)) {
+    return false;
+  }
+  return Boolean(
+    (orig && !orig.isEmptyPlaceholder) || (mod && !mod.isEmptyPlaceholder),
+  );
+}
+
+function findDiffTabForUri(
+  uri: vscode.Uri,
+): { input: vscode.TabInputTextDiff; label: string } | undefined {
+  const activeTab = vscode.window.tabGroups.activeTabGroup.activeTab;
+  if (
+    activeTab &&
+    isTabInputTextDiff(activeTab.input) &&
+    (uriEquals(uri, activeTab.input.original) || uriEquals(uri, activeTab.input.modified))
+  ) {
+    return { input: activeTab.input, label: activeTab.label };
+  }
+  for (const group of vscode.window.tabGroups.all) {
+    const tab = group.activeTab;
+    if (
+      tab &&
+      isTabInputTextDiff(tab.input) &&
+      (uriEquals(uri, tab.input.original) || uriEquals(uri, tab.input.modified))
+    ) {
+      return { input: tab.input, label: tab.label };
+    }
+  }
+  return undefined;
+}
+
+// --- Review (Mark / Fold / Next Unviewed) --------------------------------
+
+interface ReviewTarget {
+  view: ChangesView;
+  relPath: string;
+}
+
+async function setFileViewed(
+  host: UiHost,
+  changesView: ChangesView,
+  amendView: ChangesView,
+  arg: unknown,
+  viewed: boolean,
+): Promise<void> {
+  const target = await resolveReviewTarget(host, changesView, amendView, arg);
+  if (!target) {
+    await info(vscode.l10n.t('ExDiff: Current file is not in the Changes list'));
+    return;
+  }
+  await target.view.markFilesViewed([target.relPath], viewed);
+}
+
+async function setFileHighlighted(
+  host: UiHost,
+  changesView: ChangesView,
+  amendView: ChangesView,
+  arg: unknown,
+  highlighted: boolean,
+): Promise<void> {
+  const target = await resolveReviewTarget(host, changesView, amendView, arg);
+  if (!target) {
+    await info(vscode.l10n.t('ExDiff: Current file is not in the Changes list'));
+    return;
+  }
+  await target.view.setFilesHighlighted([target.relPath], highlighted);
+}
+
+// --- Code-Block Review Comments ------------------------------------------
+
+async function addReviewComment(commentManager: CommentManager, arg: unknown): Promise<void> {
+  const editorContext = resolveEditorContext(arg);
+  const editor = editorContext?.editor ?? vscode.window.activeTextEditor;
+  if (!editor) {
+    await warn(vscode.l10n.t('ExDiff: No file is open'));
+    return;
+  }
+  const started = await commentManager.startCommentAtSelection(editor);
+  if (!started) {
+    await warn(notInRepo());
+  }
+}
+
+async function clearFileComments(
+  host: UiHost,
+  commentManager: CommentManager,
+  arg: unknown,
+): Promise<void> {
+  let repoRoot: string | null = null;
+  let relPath: string | null = null;
+
+  if (isChangesFileNode(arg)) {
+    repoRoot = arg.comparison.repo.root;
+    relPath = arg.file.newPath;
+  } else {
+    const editorContext = resolveEditorContext(arg);
+    if (!editorContext || editorContext.sourceUri.scheme !== 'file') {
+      await warn(vscode.l10n.t('ExDiff: No file is open'));
+      return;
+    }
+    const resolved = await resolveSourceFile(editorContext.sourceUri, host.getConfig());
+    if (!resolved) {
+      await warn(notInRepo());
+      return;
+    }
+    repoRoot = resolved.repo.root;
+    relPath = resolved.relPath;
+  }
+
+  const count = await commentManager.clearFileComments(repoRoot, relPath);
+  if (count === 0) {
+    await info(vscode.l10n.t('ExDiff: No review comments in {0}', relPath));
+  } else {
+    await info(vscode.l10n.t('ExDiff: Cleared {0} review comment(s) in {1}', count, relPath));
+  }
+}
+
+async function clearAllComments(
+  host: UiHost,
+  commentManager: CommentManager,
+  resolveView: (arg?: unknown) => ChangesView,
+  arg: unknown,
+): Promise<void> {
+  const view = resolveView(arg);
+  const repo = view.getComparison()?.repo ?? (await resolveActiveRepo(host.getConfig()));
+  if (!repo) {
+    await warn(notInRepo());
+    return;
+  }
+
+  const count = commentManager.getRepoCommentCount(repo.root);
+  if (count === 0) {
+    await info(vscode.l10n.t('ExDiff: No review comments to clear'));
+    return;
+  }
+
+  const clearLabel = vscode.l10n.t('Clear All');
+  const choice = await vscode.window.showWarningMessage(
+    vscode.l10n.t('ExDiff: Clear all {0} review comment(s) in this repository?', count),
+    { modal: true },
+    clearLabel,
+  );
+  if (choice !== clearLabel) return;
+
+  const cleared = await commentManager.clearRepoComments(repo.root);
+  await info(vscode.l10n.t('ExDiff: Cleared {0} review comment(s)', cleared));
+}
+
+async function exportComments(
+  host: UiHost,
+  commentManager: CommentManager,
+  resolveView: (arg?: unknown) => ChangesView,
+  arg: unknown,
+  mode: 'clipboard' | 'editor',
+): Promise<void> {
+  const view = resolveView(arg);
+  const comparison = view.getComparison();
+  const repo = comparison?.repo ?? (await resolveActiveRepo(host.getConfig()));
+  if (!repo) {
+    await warn(notInRepo());
+    return;
+  }
+
+  const { count, markdown } = commentManager.formatRepoComments(repo.root);
+  if (count === 0) {
+    await info(vscode.l10n.t('ExDiff: No review comments to export'));
+    return;
+  }
+
+  if (mode === 'editor') {
+    const doc = await vscode.workspace.openTextDocument({
+      language: 'markdown',
+      content: markdown,
+    });
+    await vscode.window.showTextDocument(doc, { preview: false });
+    return;
+  }
+
+  await vscode.env.clipboard.writeText(markdown);
+  const previewLabel = vscode.l10n.t('Open Preview');
+  const choice = await vscode.window.showInformationMessage(
+    vscode.l10n.t('ExDiff: Copied {0} review comment(s) to clipboard', count),
+    previewLabel,
+  );
+  if (choice === previewLabel) {
+    const doc = await vscode.workspace.openTextDocument({
+      language: 'markdown',
+      content: markdown,
+    });
+    await vscode.window.showTextDocument(doc, { preview: false });
+  }
+}
+
+// --- Restore Snapshot File -----------------------------------------------
+
+async function restoreActiveSnapshotFile(host: UiHost, arg: unknown): Promise<void> {
+  const editorContext = resolveEditorContext(arg);
+  if (!editorContext) {
+    await warn(vscode.l10n.t('ExDiff: No file is open'));
+    return;
+  }
+
+  const cfg = host.getConfig();
+  const candidates: vscode.Uri[] = [];
+  if (editorContext.sourceUri.scheme === 'file') candidates.push(editorContext.sourceUri);
+  if (
+    editorContext.pairedDiffUri &&
+    editorContext.pairedDiffUri.scheme === 'file' &&
+    !candidates.some((uri) => uriEquals(uri, editorContext.pairedDiffUri!))
+  ) {
+    candidates.push(editorContext.pairedDiffUri);
+  }
+
+  const snapshotTargets: {
+    uri: vscode.Uri;
+    resolved: NonNullable<Awaited<ReturnType<typeof resolveSourceFile>>>;
+  }[] = [];
+
+  for (const uri of candidates) {
+    const resolved = await resolveSourceFile(uri, cfg);
+    if (resolved?.isSnapshotOrEmpty) {
+      snapshotTargets.push({ uri, resolved });
+    }
+  }
+
+  if (snapshotTargets.length === 0) {
+    await info(vscode.l10n.t('ExDiff: Current file is not a snapshot file'));
+    return;
+  }
+
+  const restoredLabels: string[] = [];
+  let missingMeta = false;
+
+  for (const { uri, resolved } of snapshotTargets) {
+    if (resolved.isEmptyPlaceholder) {
+      await fs.writeFile(uri.fsPath, '', 'utf8');
+      restoredLabels.push(resolved.relPath);
+      continue;
+    }
+    if (!resolved.snapshotSlot) continue;
+
+    const outcome = await restoreSnapshotFile(resolved.repo, resolved.snapshotSlot, resolved.relPath, cfg);
+    if (outcome.restored) {
+      restoredLabels.push(`${resolved.snapshotSlot}/${resolved.relPath}`);
+    } else if (outcome.reason === 'missing-meta') {
+      missingMeta = true;
+    }
+  }
+
+  // If the active editor holds a dirty in-memory buffer for a restored snapshot,
+  // revert it so VS Code immediately displays the clean disk bytes.
+  const activeEditor = vscode.window.activeTextEditor;
+  if (
+    activeEditor &&
+    activeEditor.document.isDirty &&
+    snapshotTargets.some(({ uri }) => uriEquals(uri, activeEditor.document.uri))
+  ) {
+    try {
+      await vscode.commands.executeCommand('workbench.action.files.revert');
+    } catch {
+      // Reverting is best-effort; on-disk file is already restored.
+    }
+  }
+
+  if (restoredLabels.length > 0) {
+    await info(vscode.l10n.t('ExDiff: Restored snapshot file ({0})', restoredLabels.join(', ')));
+  } else if (missingMeta) {
+    await warn(
+      vscode.l10n.t('ExDiff: Cannot restore snapshot file because snapshot metadata is missing'),
+    );
+  }
+}
+
+async function markViewedAndOpenNext(
+  host: UiHost,
+  changesView: ChangesView,
+  amendView: ChangesView,
+  arg: unknown,
+): Promise<void> {
+  const target = await resolveReviewTarget(host, changesView, amendView, arg);
+  if (!target) {
+    await info(vscode.l10n.t('ExDiff: Current file is not in the Changes list'));
+    return;
+  }
+  await target.view.markFilesViewed([target.relPath], true);
+  const outcome = await target.view.openNextUnviewed(target.relPath);
+  if (outcome === 'all-viewed') {
+    await info(
+      vscode.l10n.t(
+        'ExDiff: All {0} files have been marked as viewed',
+        target.view.getTotalFileCount(),
+      ),
+    );
+  }
+}
+
+async function openNextUnviewed(
+  host: UiHost,
+  changesView: ChangesView,
+  amendView: ChangesView,
+  resolveView: (arg?: unknown) => ChangesView,
+  arg: unknown,
+): Promise<void> {
+  const activeTarget = await resolveReviewTarget(host, changesView, amendView, arg);
+  const view = activeTarget ? activeTarget.view : resolveView(arg);
+  const outcome = await view.openNextUnviewed(activeTarget?.relPath);
+  if (outcome === 'empty') {
+    await info(vscode.l10n.t('ExDiff: No changed files to review'));
+  } else if (outcome === 'all-viewed') {
+    await info(
+      vscode.l10n.t(
+        'ExDiff: All {0} files have been marked as viewed',
+        view.getTotalFileCount(),
+      ),
+    );
+  }
+}
+
+async function resolveReviewTarget(
+  host: UiHost,
+  changesView: ChangesView,
+  amendView: ChangesView,
+  arg: unknown,
+): Promise<ReviewTarget | null> {
+  if (isChangesFileNode(arg)) {
+    const view = arg.mode === 'amend' ? amendView : changesView;
+    return { view, relPath: arg.file.newPath };
+  }
+
+  const editorContext = resolveEditorContext(arg);
+  if (!editorContext || editorContext.sourceUri.scheme !== 'file') return null;
+
+  const cfg = host.getConfig();
+  const candidates: { repo: RepoInfo; relPath: string }[] = [];
+
+  const primary = await resolveSourceFile(editorContext.sourceUri, cfg);
+  if (primary) candidates.push({ repo: primary.repo, relPath: primary.relPath });
+
+  if (editorContext.pairedDiffUri && editorContext.pairedDiffUri.scheme === 'file') {
+    const paired = await resolveSourceFile(editorContext.pairedDiffUri, cfg);
+    if (paired) candidates.push({ repo: paired.repo, relPath: paired.relPath });
+  }
+  if (candidates.length === 0) return null;
+
+  const views = isActiveTabAmendDiff() ? [amendView, changesView] : [changesView, amendView];
+  for (const view of views) {
+    for (const candidate of candidates) {
+      const matched = view.findFile(candidate.repo.root, candidate.relPath);
+      if (matched) return { view, relPath: matched.newPath };
+    }
+  }
+  return null;
+}
+
+function isActiveTabAmendDiff(): boolean {
+  const activeTab = vscode.window.tabGroups.activeTabGroup.activeTab;
+  if (!isTabInputTextDiff(activeTab?.input)) return false;
+  return (
+    activeTab.input.original.scheme === 'file' &&
+    /[\\/]amend[\\/]/.test(activeTab.input.original.fsPath)
+  );
+}
+
+/**
+ * Keeps `exdiff.isSnapshotEditor`, `exdiff.activeFileReviewState` and
+ * `exdiff.activeFileHighlighted` in sync with the active editor and both
+ * Changes views, and automatically sets snapshot editors read-only in session
+ * when `exdiff.readonlySnapshots` is enabled.
+ */
+function trackEditorContext(
+  host: UiHost,
+  changesView: ChangesView,
+  amendView: ChangesView,
+  commentManager: CommentManager,
+): void {
+  let sequence = 0;
+  const sessionLockedUris = new Set<string>();
+
+  const setContexts = (
+    isSnapshot: boolean,
+    reviewState: 'unviewed' | 'viewed' | 'none',
+    highlighted: boolean,
+    hasComments: boolean,
+  ): void => {
+    void vscode.commands.executeCommand('setContext', 'exdiff.isSnapshotEditor', isSnapshot);
+    void vscode.commands.executeCommand('setContext', 'exdiff.activeFileReviewState', reviewState);
+    void vscode.commands.executeCommand('setContext', 'exdiff.activeFileHighlighted', highlighted);
+    void vscode.commands.executeCommand('setContext', 'exdiff.activeFileHasComments', hasComments);
+  };
+
+  const lockPrimarySnapshotIfNeeded = async (
+    cfg: ExDiffConfig,
+    token: number,
+  ): Promise<void> => {
+    if (!cfg.readonlySnapshots) return;
+    const primaryUri = activePrimaryEditorUri();
+    if (!primaryUri || primaryUri.scheme !== 'file') return;
+
+    const key = normalize(primaryUri.fsPath);
+    if (sessionLockedUris.has(key)) return;
+
+    const resolved = await resolveSourceFile(primaryUri, cfg);
+    if (token !== sequence || !resolved?.isSnapshotOrEmpty) return;
+
+    const currentPrimary = activePrimaryEditorUri();
+    if (!currentPrimary || !uriEquals(currentPrimary, primaryUri)) return;
+
+    sessionLockedUris.add(key);
+    try {
+      await vscode.commands.executeCommand('workbench.action.files.setActiveEditorReadonlyInSession');
+    } catch {
+      // Older or restricted hosts may reject the session read-only command.
+    }
+  };
+
+  const update = (): void => {
+    const token = ++sequence;
+    const editorContext = resolveEditorContext(undefined);
+    const uri = editorContext?.sourceUri;
+    if (!uri || uri.scheme !== 'file') {
+      setContexts(false, 'none', false, false);
+      return;
+    }
+
+    const cfg = host.getConfig();
+    void (async () => {
+      const primary = await resolveSourceFile(uri, cfg);
+      if (token !== sequence) return;
+
+      const isSnapshot = Boolean(primary?.isSnapshotOrEmpty);
+      const candidates: { repo: RepoInfo; relPath: string }[] = [];
+      if (primary) candidates.push({ repo: primary.repo, relPath: primary.relPath });
+
+      if (editorContext.pairedDiffUri && editorContext.pairedDiffUri.scheme === 'file') {
+        const paired = await resolveSourceFile(editorContext.pairedDiffUri, cfg);
+        if (token !== sequence) return;
+        if (paired) candidates.push({ repo: paired.repo, relPath: paired.relPath });
+      }
+
+      let reviewState: 'unviewed' | 'viewed' | 'none' = 'none';
+      let highlighted = false;
+      const views = isActiveTabAmendDiff() ? [amendView, changesView] : [changesView, amendView];
+      outer: for (const view of views) {
+        for (const candidate of candidates) {
+          const state = view.getFileReviewState(candidate.repo.root, candidate.relPath);
+          if (state) {
+            reviewState = state;
+            highlighted = view.getFileHighlightState(candidate.repo.root, candidate.relPath);
+            break outer;
+          }
+        }
+      }
+
+      const hasComments = candidates.some(
+        (candidate) => commentManager.getFileCommentCount(candidate.repo.root, candidate.relPath) > 0,
+      );
+
+      setContexts(isSnapshot, reviewState, highlighted, hasComments);
+      await lockPrimarySnapshotIfNeeded(cfg, token);
+    })().catch(() => {
+      if (token !== sequence) return;
+      setContexts(false, 'none', false, false);
+    });
+  };
+
+  update();
+  host.context.subscriptions.push(
+    vscode.window.onDidChangeActiveTextEditor(() => update()),
+    vscode.window.tabGroups.onDidChangeTabs(() => update()),
+    vscode.window.tabGroups.onDidChangeTabGroups(() => update()),
+    changesView.onDidChangeReviewState(() => update()),
+    amendView.onDidChangeReviewState(() => update()),
+    commentManager.onDidChangeComments(() => update()),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration('exdiff.readonlySnapshots')) {
+        sessionLockedUris.clear();
+        update();
+      } else if (
+        event.affectsConfiguration('exdiff.snapshotDir') ||
+        event.affectsConfiguration('exdiff.gitPath')
+      ) {
+        update();
+      }
+    }),
+  );
+}
+
+/**
+ * Returns the URI that VS Code's `setActiveEditorReadonlyInSession` targets
+ * (`TabInputTextDiff.modified` for diff editors, `TabInputText.uri` for normal
+ * editors), so read-only locking only ever fires when that primary side is a
+ * snapshot — never when it is the live working tree.
+ */
+function activePrimaryEditorUri(): vscode.Uri | undefined {
+  const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+  if (isTabInputTextDiff(input)) return input.modified;
+  if (typeof vscode.TabInputText === 'function' && input instanceof vscode.TabInputText) {
+    return input.uri;
+  }
+  return vscode.window.activeTextEditor?.document.uri;
+}
+
+interface EditorInvocationContext {
+  sourceUri: vscode.Uri;
+  editor?: vscode.TextEditor;
+  pairedDiffUri?: vscode.Uri;
+}
+
+function resolveEditorContext(arg: unknown): EditorInvocationContext | null {
+  const passedUri = isUri(arg) ? arg : undefined;
+  const activeEditor = vscode.window.activeTextEditor;
+  const activeTab = vscode.window.tabGroups.activeTabGroup.activeTab;
+  const diffInput = isTabInputTextDiff(activeTab?.input) ? activeTab.input : undefined;
+
+  if (diffInput) {
+    const activeInDiff =
+      activeEditor !== undefined &&
+      (uriEquals(activeEditor.document.uri, diffInput.original) ||
+        uriEquals(activeEditor.document.uri, diffInput.modified));
+    const passedInDiff =
+      !passedUri ||
+      uriEquals(passedUri, diffInput.original) ||
+      uriEquals(passedUri, diffInput.modified);
+
+    if (activeInDiff && passedInDiff) {
+      const sourceUri = activeEditor.document.uri;
+      const pairedDiffUri = uriEquals(sourceUri, diffInput.original)
+        ? diffInput.modified
+        : diffInput.original;
+      return { sourceUri, editor: activeEditor, pairedDiffUri };
+    }
+
+    if (passedInDiff) {
+      const sourceUri = passedUri ?? diffInput.modified;
+      const pairedDiffUri = uriEquals(sourceUri, diffInput.original)
+        ? diffInput.modified
+        : diffInput.original;
+      return { sourceUri, editor: findVisibleEditor(sourceUri), pairedDiffUri };
+    }
+  }
+
+  if (passedUri) {
+    const otherDiff = findDiffInputForUri(passedUri);
+    if (otherDiff) {
+      const pairedDiffUri = uriEquals(passedUri, otherDiff.original)
+        ? otherDiff.modified
+        : otherDiff.original;
+      return { sourceUri: passedUri, editor: findVisibleEditor(passedUri), pairedDiffUri };
+    }
+  }
+
+  const sourceUri = passedUri ?? activeEditor?.document.uri;
+  if (!sourceUri) return null;
+
+  const editor =
+    activeEditor && uriEquals(activeEditor.document.uri, sourceUri)
+      ? activeEditor
+      : findVisibleEditor(sourceUri);
+  return { sourceUri, editor };
+}
+
+function findDiffInputForUri(uri: vscode.Uri): vscode.TabInputTextDiff | undefined {
+  for (const group of vscode.window.tabGroups.all) {
+    const input = group.activeTab?.input;
+    if (
+      isTabInputTextDiff(input) &&
+      (uriEquals(uri, input.original) || uriEquals(uri, input.modified))
+    ) {
+      return input;
+    }
+  }
+  return undefined;
+}
+
+async function resolveExistingWorktreeFile(
+  repo: RepoInfo,
+  primaryRelPath: string,
+  fallbackRelPath?: string,
+): Promise<string | null> {
+  const primary = resolveInside(repo.root, primaryRelPath);
+  if (await fileExists(primary)) return primary;
+
+  if (fallbackRelPath && fallbackRelPath !== primaryRelPath) {
+    const fallback = resolveInside(repo.root, fallbackRelPath);
+    if (await fileExists(fallback)) return fallback;
+  }
+  return null;
+}
+
+async function openWorktreeDocument(
+  worktreePath: string,
+  desiredSelection?: vscode.Selection,
+): Promise<void> {
+  const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(worktreePath));
+  await showWorktreeDocument(doc, desiredSelection);
+}
+
+async function showWorktreeDocument(
+  doc: vscode.TextDocument,
+  desiredSelection?: vscode.Selection,
+): Promise<void> {
+  const selection = desiredSelection ? clampSelection(doc, desiredSelection) : undefined;
+  const shown = await vscode.window.showTextDocument(doc, {
+    preview: false,
+    ...(selection ? { selection } : {}),
+  });
+  if (selection) {
+    shown.revealRange(selection, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+  }
+}
+
+function clampSelection(doc: vscode.TextDocument, selection: vscode.Selection): vscode.Selection {
+  const anchor = clampPosition(doc, selection.anchor);
+  const active = clampPosition(doc, selection.active);
+  return new vscode.Selection(anchor, active);
+}
+
+function clampPosition(doc: vscode.TextDocument, position: vscode.Position): vscode.Position {
+  const maxLine = Math.max(0, doc.lineCount - 1);
+  const line = Math.min(Math.max(0, position.line), maxLine);
+  const maxChar = doc.lineCount > 0 ? doc.lineAt(line).text.length : 0;
+  const character = Math.min(Math.max(0, position.character), maxChar);
+  return new vscode.Position(line, character);
+}
+
+function effectiveSourceSelection(editor: vscode.TextEditor): vscode.Selection {
+  const selection = editor.selection;
+  if (
+    selection.isEmpty &&
+    selection.active.line === 0 &&
+    selection.active.character === 0 &&
+    editor.visibleRanges.length > 0 &&
+    editor.visibleRanges[0].start.line > 0
+  ) {
+    const visibleLine = editor.visibleRanges[0].start.line;
+    return new vscode.Selection(visibleLine, 0, visibleLine, 0);
+  }
+  return selection;
+}
+
+function findVisibleEditor(uri: vscode.Uri): vscode.TextEditor | undefined {
+  return vscode.window.visibleTextEditors.find((candidate) =>
+    uriEquals(candidate.document.uri, uri),
+  );
+}
+
+function uriEquals(a: vscode.Uri, b: vscode.Uri): boolean {
+  if (a.scheme !== b.scheme) return false;
+  if (a.scheme === 'file') return normalize(a.fsPath) === normalize(b.fsPath);
+  return a.toString() === b.toString();
+}
+
+function isTabInputTextDiff(input: unknown): input is vscode.TabInputTextDiff {
+  return (
+    typeof vscode.TabInputTextDiff === 'function' && input instanceof vscode.TabInputTextDiff
+  );
+}
+
+function isUri(value: unknown): value is vscode.Uri {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as { scheme?: unknown; fsPath?: unknown };
+  return typeof candidate.scheme === 'string' && typeof candidate.fsPath === 'string';
+}
+
 // --- helpers -------------------------------------------------------------
 
 async function resolveRightSide(repo: RepoInfo, cfg: ExDiffConfig): Promise<Side | null> {
@@ -493,7 +1915,5 @@ function collectTargets(uri?: vscode.Uri, uris?: vscode.Uri[]): vscode.Uri[] {
 }
 
 function isFileUri(value: unknown): value is vscode.Uri {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as { scheme?: unknown; fsPath?: unknown };
-  return candidate.scheme === 'file' && typeof candidate.fsPath === 'string';
+  return isUri(value) && value.scheme === 'file';
 }

@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
 import type { ExDiffConfig, RepoInfo, SnapshotMeta, SnapshotPaths } from './types';
-import { changedFiles, git } from './git';
+import { changedFiles, execGit, git } from './git';
 import { expandTemplate, isPathInside, relativeInside, toPosix } from './paths';
 import { DEFAULT_CONFIG } from './settings';
 
@@ -167,6 +167,58 @@ export function selectStaleSnapshots(
     .filter((entry) => entry.syncedAt > 0 && entry.syncedAt < cutoff)
     .filter((entry) => !onlyAdHoc || isAdHocSlot(entry.slot))
     .map((entry) => entry.slot);
+}
+
+/** Outcome of restoring one file inside a materialized snapshot slot. */
+export interface RestoreSnapshotFileResult {
+  restored: boolean;
+  /** Set when the slot had no sidecar SHA (`'missing-meta'`) or the file did not exist in that SHA (`'removed'`). */
+  reason?: 'missing-meta' | 'removed';
+  sha?: string;
+}
+
+/**
+ * Restores a single file inside an existing snapshot slot back to the exact
+ * content of the slot's recorded SHA (from `<root>/<slot>.json`), undoing any
+ * accidental edits inside the snapshot directory.
+ */
+export async function restoreSnapshotFile(
+  repo: RepoInfo,
+  slot: string,
+  relPath: string,
+  cfg: ExDiffConfig,
+): Promise<RestoreSnapshotFileResult> {
+  const paths = resolveSnapshotPaths(repo, slot, cfg.snapshotDirTemplate);
+  const safe = assertInsideSnapshot(paths.dir, relPath);
+
+  return await withSlotLock(paths.dir, async () => {
+    const meta = await readSnapshotMeta(paths);
+    if (!meta) return { restored: false, reason: 'missing-meta' };
+
+    await ensureSnapshotRoot(paths.root);
+    await fs.mkdir(paths.dir, { recursive: true });
+
+    const indexFile = await createTempIndexPath(paths.root);
+    try {
+      const env: NodeJS.ProcessEnv = { GIT_INDEX_FILE: indexFile, GIT_WORK_TREE: paths.dir };
+      await git(['read-tree', meta.sha], { cwd: repo.root, gitPath: cfg.gitPath, env });
+
+      const inTree = await execGit(['ls-files', '--error-unmatch', '--', safe], {
+        cwd: repo.root,
+        gitPath: cfg.gitPath,
+        env,
+      });
+      if (inTree.exitCode !== 0) {
+        await removeFileAndPrune(paths.dir, safe);
+        return { restored: true, reason: 'removed', sha: meta.sha };
+      }
+
+      await checkoutPaths(repo, paths.dir, [safe], env, cfg.gitPath);
+      return { restored: true, sha: meta.sha };
+    } finally {
+      await fs.rm(indexFile, { force: true });
+    }
+  });
 }
 
 /** Deletes `dir` recursively and the sidecar. Also drops `root` when it became empty. */
