@@ -37,6 +37,8 @@ export interface GitOptions {
    * `GIT_OPTIONAL_LOCKS=0` is always injected, see `execGit`.
    */
   env?: NodeJS.ProcessEnv;
+  /** Optional cancellation signal; kills the child process and rejects with {@link CancelledError}. */
+  signal?: AbortSignal;
 }
 
 /** Single-letter status as reported by `git diff --name-status` (`R100` is normalised to `R`). */
@@ -138,5 +140,33 @@ export class GitError extends Error {
     this.argv = argv;
     // Keep `instanceof` working when the class is transpiled to ES5-style output.
     Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/** Thrown when a long-running core operation is cancelled via an `AbortSignal`. */
+export class CancelledError extends Error {
+  constructor(message = 'Operation cancelled') {
+    super(message);
+    this.name = 'CancelledError';
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/** `true` when `error` represents cancellation (`CancelledError` or Node `AbortError`). */
+export function isCancelledError(error: unknown): boolean {
+  if (error instanceof CancelledError) return true;
+  if (error instanceof Error && (error.name === 'CancelledError' || error.name === 'AbortError')) {
+    return true;
+  }
+  if (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ABORT_ERR') {
+    return true;
+  }
+  return false;
+}
+
+/** Throws {@link CancelledError} immediately if `signal` has been aborted. */
+export function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new CancelledError();
   }
 }

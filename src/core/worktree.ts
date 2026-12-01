@@ -3,7 +3,8 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
 import type { RepoInfo } from './types';
-import { execGit, git, revParse } from './git';
+import { CancelledError, isCancelledError, throwIfAborted } from './types';
+import { execGit, git, killChildProcess, revParse } from './git';
 import { expandTemplate } from './paths';
 
 const WINDOWS_RESERVED_NAMES = new Set([
@@ -300,8 +301,12 @@ export async function listRemotes(repo: RepoInfo, gitPath?: string): Promise<Rem
 }
 
 /** Runs `git fetch --all --prune` to refresh remote-tracking branches. */
-export async function fetchAllRemotes(repo: RepoInfo, gitPath?: string): Promise<void> {
-  await git(['fetch', '--all', '--prune'], { cwd: repo.root, gitPath });
+export async function fetchAllRemotes(
+  repo: RepoInfo,
+  gitPath?: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  await git(['fetch', '--all', '--prune'], { cwd: repo.root, gitPath, signal });
 }
 
 /**
@@ -313,12 +318,14 @@ export async function fetchPullRequestHead(
   remote: string,
   prNumber: number,
   gitPath?: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   await git(['fetch', '--no-tags', remote, `pull/${prNumber}/head`], {
     cwd: repo.root,
     gitPath,
+    signal,
   });
-  const sha = await revParse(repo, 'FETCH_HEAD', gitPath);
+  const sha = await revParse(repo, 'FETCH_HEAD', gitPath, signal);
   if (!sha) {
     throw new Error(`Could not resolve FETCH_HEAD after fetching PR #${prNumber} from ${remote}`);
   }
@@ -335,6 +342,7 @@ export async function fetchRemoteBranch(
   remote: string,
   branchName: string,
   gitPath?: string,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   const cleanBranch = branchName.trim().replace(/^refs\/heads\//, '');
   if (!cleanBranch) return null;
@@ -343,9 +351,10 @@ export async function fetchRemoteBranch(
   const result = await execGit(['fetch', '--no-tags', remote, refspec], {
     cwd: repo.root,
     gitPath,
+    signal,
   });
   if (result.exitCode !== 0) return null;
-  return await revParse(repo, `refs/remotes/${remote}/${cleanBranch}`, gitPath);
+  return await revParse(repo, `refs/remotes/${remote}/${cleanBranch}`, gitPath, signal);
 }
 
 /** Creates a new Git worktree at `targetDir` checked out at `commitOrRef`. */
@@ -353,14 +362,36 @@ export async function addReviewWorktree(
   repo: RepoInfo,
   targetDir: string,
   commitOrRef: string,
-  opts: { detach?: boolean; gitPath?: string } = {},
+  opts: { detach?: boolean; gitPath?: string; signal?: AbortSignal } = {},
 ): Promise<void> {
+  throwIfAborted(opts.signal);
   const resolved = path.resolve(targetDir);
+  const existedBefore = await fsPathExists(resolved);
   await fs.mkdir(path.dirname(resolved), { recursive: true });
+  throwIfAborted(opts.signal);
+
   const args = ['worktree', 'add'];
   if (opts.detach !== false) args.push('--detach');
   args.push(resolved, commitOrRef);
-  await git(args, { cwd: repo.root, gitPath: opts.gitPath });
+  try {
+    await git(args, { cwd: repo.root, gitPath: opts.gitPath, signal: opts.signal });
+  } catch (error) {
+    if (isCancelledError(error) && !existedBefore) {
+      // Best-effort cleanup of the partially created directory and bookkeeping
+      // so the user can retry immediately without "directory already exists".
+      try {
+        await fs.rm(resolved, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      } catch {
+        // Ignore cleanup errors.
+      }
+      try {
+        await execGit(['worktree', 'prune'], { cwd: repo.root, gitPath: opts.gitPath });
+      } catch {
+        // Ignore cleanup errors.
+      }
+    }
+    throw error;
+  }
 }
 
 /** Moves an existing clean linked worktree to `commitOrRef` (detached HEAD). */
@@ -368,26 +399,35 @@ export async function updateReviewWorktree(
   worktreeDir: string,
   commitOrRef: string,
   gitPath?: string,
+  signal?: AbortSignal,
 ): Promise<void> {
-  await git(['checkout', '--detach', commitOrRef], { cwd: path.resolve(worktreeDir), gitPath });
+  await git(['checkout', '--detach', commitOrRef], {
+    cwd: path.resolve(worktreeDir),
+    gitPath,
+    signal,
+  });
 }
 
 /** Removes a linked worktree and prunes stale worktree bookkeeping. */
 export async function removeReviewWorktree(
   repo: RepoInfo,
   targetDir: string,
-  opts: { force?: boolean; gitPath?: string } = {},
+  opts: { force?: boolean; gitPath?: string; signal?: AbortSignal } = {},
 ): Promise<void> {
   const args = ['worktree', 'remove'];
   if (opts.force) args.push('--force');
   args.push(path.resolve(targetDir));
-  await git(args, { cwd: repo.root, gitPath: opts.gitPath });
-  await execGit(['worktree', 'prune'], { cwd: repo.root, gitPath: opts.gitPath });
+  await git(args, { cwd: repo.root, gitPath: opts.gitPath, signal: opts.signal });
+  await execGit(['worktree', 'prune'], { cwd: repo.root, gitPath: opts.gitPath, signal: opts.signal });
 }
 
 /** Runs `git worktree prune` to clean up missing worktree records. */
-export async function pruneWorktrees(repo: RepoInfo, gitPath?: string): Promise<void> {
-  await git(['worktree', 'prune'], { cwd: repo.root, gitPath });
+export async function pruneWorktrees(
+  repo: RepoInfo,
+  gitPath?: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  await git(['worktree', 'prune'], { cwd: repo.root, gitPath, signal });
 }
 
 /** Checks out a local branch or detached commit inside `repo.root`. */
@@ -395,11 +435,12 @@ export async function checkoutLocal(
   repo: RepoInfo,
   target: { branchName?: string; commitOrRef: string },
   gitPath?: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   if (target.branchName) {
-    await git(['checkout', target.branchName], { cwd: repo.root, gitPath });
+    await git(['checkout', target.branchName], { cwd: repo.root, gitPath, signal });
   } else {
-    await git(['checkout', '--detach', target.commitOrRef], { cwd: repo.root, gitPath });
+    await git(['checkout', '--detach', target.commitOrRef], { cwd: repo.root, gitPath, signal });
   }
 }
 
@@ -409,6 +450,7 @@ export async function checkoutLocal(
 export async function listGitHubPullRequests(
   repo: RepoInfo,
   limit = 30,
+  signal?: AbortSignal,
 ): Promise<PullRequestSummary[] | null> {
   const output = await runGh(
     [
@@ -422,6 +464,8 @@ export async function listGitHubPullRequests(
       'number,title,headRefName,baseRefName,author,isDraft,url',
     ],
     repo.root,
+    15000,
+    signal,
   );
   if (output === null) return null;
 
@@ -441,6 +485,7 @@ export async function viewGitHubPullRequest(
   repo: RepoInfo,
   prNumber: number,
   repoSlug?: string,
+  signal?: AbortSignal,
 ): Promise<PullRequestSummary | null> {
   const args = [
     'pr',
@@ -452,7 +497,7 @@ export async function viewGitHubPullRequest(
   if (repoSlug) {
     args.push('--repo', repoSlug);
   }
-  const output = await runGh(args, repo.root);
+  const output = await runGh(args, repo.root, 15000, signal);
   if (output === null) return null;
 
   try {
@@ -487,8 +532,37 @@ function parsePullRequestJson(raw: unknown): PullRequestSummary | null {
   };
 }
 
-function runGh(args: string[], cwd: string, timeoutMs = 15000): Promise<string | null> {
-  return new Promise<string | null>((resolve) => {
+async function fsPathExists(candidate: string): Promise<boolean> {
+  try {
+    await fs.stat(candidate);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function runGh(
+  args: string[],
+  cwd: string,
+  timeoutMs = 15000,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  if (signal?.aborted) return Promise.reject(new CancelledError());
+
+  return new Promise<string | null>((resolve, reject) => {
+    let settled = false;
+    let aborted = false;
+    let abortFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    let sigkillTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = (): void => {
+      if (abortFallbackTimer) clearTimeout(abortFallbackTimer);
+      if (sigkillTimer) clearTimeout(sigkillTimer);
+      abortFallbackTimer = undefined;
+      sigkillTimer = undefined;
+      signal?.removeEventListener('abort', onAbort);
+    };
+
     const child = execFile(
       'gh',
       args,
@@ -500,6 +574,14 @@ function runGh(args: string[], cwd: string, timeoutMs = 15000): Promise<string |
         maxBuffer: 8 * 1024 * 1024,
       },
       (error, stdout) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+
+        if (aborted || signal?.aborted) {
+          reject(new CancelledError());
+          return;
+        }
         if (error || typeof stdout !== 'string') {
           resolve(null);
           return;
@@ -507,6 +589,40 @@ function runGh(args: string[], cwd: string, timeoutMs = 15000): Promise<string |
         resolve(stdout);
       },
     );
+
+    const onAbort = (): void => {
+      if (settled || aborted) return;
+      aborted = true;
+      killChildProcess(child);
+
+      if (process.platform !== 'win32') {
+        sigkillTimer = setTimeout(() => {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Process already exited.
+          }
+        }, 500);
+        sigkillTimer.unref();
+      }
+
+      abortFallbackTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new CancelledError());
+      }, 2000);
+      abortFallbackTimer.unref();
+    };
+
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+      } else {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    }
+
     child.stdin?.on('error', () => undefined);
     child.stdin?.end();
   });

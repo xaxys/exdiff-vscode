@@ -29,7 +29,7 @@ import {
   type WorktreeInfo,
 } from '../core/worktree';
 import type { ChangesView } from './changesView';
-import { errorMessage, info, warn } from './errors';
+import { errorMessage, info, isCancellation, warn } from './errors';
 import type { UiHost } from './host';
 import { withExProgress } from './progress';
 import { resolveActiveRepo } from './repo';
@@ -316,8 +316,8 @@ async function removeWorktreeInteractive(
 
   await withExProgress(
     vscode.l10n.t('Removing worktree "{0}"…', path.basename(wt.path)),
-    async () => {
-      await removeReviewWorktree(repo, wt.path, { force: dirty, gitPath: cfg.gitPath });
+    async (_report, signal) => {
+      await removeReviewWorktree(repo, wt.path, { force: dirty, gitPath: cfg.gitPath, signal });
     },
   );
   await worktreesView?.refresh();
@@ -332,7 +332,7 @@ async function pickReviewTarget(
 ): Promise<TargetSelection | undefined> {
   const initialRefs = await withExProgress(
     vscode.l10n.t('Reading refs…'),
-    async () => filterBranchRefs(await collectRefs(repo, cfg.gitPath)),
+    async (_report, signal) => filterBranchRefs(await collectRefs(repo, cfg.gitPath, signal)),
   );
 
   return await new Promise<TargetSelection | undefined>((resolve) => {
@@ -355,11 +355,13 @@ async function pickReviewTarget(
     let prs: PullRequestSummary[] = [];
     let closed = false;
     let settled = false;
+    const pickerAbort = new AbortController();
 
     const finish = (value: TargetSelection | undefined): void => {
       if (settled) return;
       settled = true;
       closed = true;
+      pickerAbort.abort();
       qp.dispose();
       resolve(value);
     };
@@ -371,12 +373,13 @@ async function pickReviewTarget(
 
     const loadPrs = (): void => {
       qp.busy = true;
-      void listGitHubPullRequests(repo, 30)
+      void listGitHubPullRequests(repo, 30, pickerAbort.signal)
         .then((loaded) => {
           if (closed) return;
           if (loaded) prs = loaded;
           rebuild();
         })
+        .catch(() => undefined)
         .finally(() => {
           if (!closed) qp.busy = false;
         });
@@ -388,12 +391,14 @@ async function pickReviewTarget(
       if (button !== fetchButton || closed) return;
       qp.busy = true;
       try {
-        await fetchAllRemotes(repo, cfg.gitPath);
-        refs = filterBranchRefs(await collectRefs(repo, cfg.gitPath));
-        const refreshedPrs = await listGitHubPullRequests(repo, 30);
+        await fetchAllRemotes(repo, cfg.gitPath, pickerAbort.signal);
+        refs = filterBranchRefs(await collectRefs(repo, cfg.gitPath, pickerAbort.signal));
+        const refreshedPrs = await listGitHubPullRequests(repo, 30, pickerAbort.signal);
         if (refreshedPrs) prs = refreshedPrs;
       } catch (error) {
-        void warn(vscode.l10n.t('ExDiff: git fetch failed: {0}', errorMessage(error)));
+        if (!isCancellation(error) && !closed) {
+          void warn(vscode.l10n.t('ExDiff: git fetch failed: {0}', errorMessage(error)));
+        }
       } finally {
         if (!closed) {
           qp.busy = false;
@@ -534,14 +539,20 @@ async function resolveReviewTarget(
 
     const fetched = await withExProgress(
       vscode.l10n.t('Fetching GitHub PR #{0}…', selection.number),
-      async (report) => {
+      async (report, signal) => {
         let summary = selection.summary ?? null;
         if (!summary) {
-          summary = await viewGitHubPullRequest(repo, selection.number, selection.repoSlug);
+          summary = await viewGitHubPullRequest(repo, selection.number, selection.repoSlug, signal);
         }
 
         report(vscode.l10n.t('Fetching pull/{0}/head from {1}…', selection.number, remote.name));
-        const commitSha = await fetchPullRequestHead(repo, remote.name, selection.number, cfg.gitPath);
+        const commitSha = await fetchPullRequestHead(
+          repo,
+          remote.name,
+          selection.number,
+          cfg.gitPath,
+          signal,
+        );
 
         let detectedBaseRef: string | null = null;
         if (summary?.baseRefName) {
@@ -551,6 +562,7 @@ async function resolveReviewTarget(
             remote.name,
             summary.baseRefName,
             cfg.gitPath,
+            signal,
           );
           if (fetchedBaseSha) {
             detectedBaseRef = `${remote.name}/${summary.baseRefName}`;
@@ -769,8 +781,8 @@ async function executeWorktreeReview(
     }
     await withExProgress(
       vscode.l10n.t('Updating worktree "{0}"…', path.basename(existingWorktree.path)),
-      async () => {
-        await updateReviewWorktree(existingWorktree.path, target.commitSha, cfg.gitPath);
+      async (_report, signal) => {
+        await updateReviewWorktree(existingWorktree.path, target.commitSha, cfg.gitPath, signal);
       },
     );
   } else {
@@ -785,10 +797,11 @@ async function executeWorktreeReview(
     }
     await withExProgress(
       vscode.l10n.t('Creating worktree "{0}"…', path.basename(targetDir)),
-      async () => {
+      async (_report, signal) => {
         await addReviewWorktree(repo, targetDir, target.commitSha, {
           detach: true,
           gitPath: cfg.gitPath,
+          signal,
         });
       },
     );
@@ -970,7 +983,7 @@ async function executeLocalReview(
 
   await withExProgress(
     vscode.l10n.t('Checking out "{0}"…', target.displayLabel),
-    async () => {
+    async (_report, signal) => {
       await checkoutLocal(
         repo,
         {
@@ -978,6 +991,7 @@ async function executeLocalReview(
           commitOrRef: target.commitSha,
         },
         cfg.gitPath,
+        signal,
       );
     },
   );

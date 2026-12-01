@@ -2,6 +2,18 @@
 
 All notable changes to the ExDiff extension are documented here.
 
+## 0.3.2
+
+### Added
+
+- **Cancellable Long-Running Background Tasks**:
+  - Every ExDiff progress notification now exposes a **Cancel** button (`cancellable: true`) wired to an end-to-end `AbortSignal` across snapshot preparation/materialization, multi-batch incremental snapshot updates (`updating N file(s)…` with live batch counts), snapshot restoration, snapshot deletion/pruning, PR/remote fetches (`git fetch` & `gh`), worktree creation/update/removal, local checkout, ref loading, index tree capture, and `git range-diff`.
+  - Clicking **Cancel** immediately terminates the active `git` / `gh` subprocess tree (including Windows helper child processes via `taskkill /T /F`), unblocks queued snapshot waits on the slot lock, and dismisses cleanly without surfacing spurious error notifications.
+  - **Safe Snapshot & Worktree Recovery**:
+    - Cancelling a snapshot update mid-write invalidates its sidecar (`sha: ""`) so a partial directory is never mistaken for a complete revision or attached to the workspace, while remaining discoverable by **Delete Snapshots** and rebuilding cleanly on the next diff open.
+    - Cancelling mid-incremental update never falls back to a full rebuild; cancelling a newly started `git worktree add` cleans up the partial folder and prunes bookkeeping automatically.
+    - Dismissing the **Checkout PR / Branch for Review…** picker cancels any in-flight remote fetch or `gh pr list` query, and superseding **Changes** refreshes abort stale background Git queries.
+
 ## 0.3.1
 
 ### Changed

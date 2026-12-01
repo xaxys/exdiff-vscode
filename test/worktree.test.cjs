@@ -13,6 +13,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 const { resolveBase, resolveRepo, revParse } = require('../out/core/git.js');
+const { CancelledError, isCancelledError } = require('../out/core/types.js');
 const {
   clearReviewBaseHint,
   readRepoState,
@@ -295,6 +296,37 @@ test('fetchPullRequestHead and fetchRemoteBranch work against a real Git remote 
     const fetchedBaseSha = await fetchRemoteBranch(cloneRepo, 'origin', 'release/1.0');
     assert.equal(fetchedBaseSha, expectedBaseSha);
     assert.equal(await revParse(cloneRepo, 'origin/release/1.0'), expectedBaseSha);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('addReviewWorktree rejects cleanly on pre-aborted signal without creating directory', async () => {
+  const root = makeTempDir('exdiff-wt-cancel-');
+  const mainDir = path.join(root, 'repo');
+  const wtDir = path.join(root, 'repo-review-cancel');
+  fs.mkdirSync(mainDir, { recursive: true });
+
+  try {
+    runGit(mainDir, ['init', '-b', 'main']);
+    runGit(mainDir, ['config', 'user.email', 'test@example.com']);
+    runGit(mainDir, ['config', 'user.name', 'Test']);
+    fs.writeFileSync(path.join(mainDir, 'a.txt'), 'a\n');
+    runGit(mainDir, ['add', '-A']);
+    runGit(mainDir, ['commit', '-m', 'init']);
+    const head = runGit(mainDir, ['rev-parse', 'HEAD']);
+
+    const repo = await resolveRepo(mainDir);
+    assert.ok(repo);
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+
+    await assert.rejects(
+      () => addReviewWorktree(repo, wtDir, head, { detach: true, signal: preAborted.signal }),
+      (error) => error instanceof CancelledError && isCancelledError(error),
+    );
+    assert.equal(fs.existsSync(wtDir), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

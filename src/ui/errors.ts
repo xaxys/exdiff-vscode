@@ -1,10 +1,12 @@
 import * as vscode from 'vscode';
 
+import { isCancelledError } from '../core/types';
+
 export type CommandHandler<TArgs extends unknown[]> = (...args: TArgs) => Promise<void> | void;
 
-/** `true` when the error only means "the user pressed Escape". */
+/** `true` when the error only means "the user cancelled the operation". */
 export function isCancellation(error: unknown): boolean {
-  return error instanceof vscode.CancellationError;
+  return error instanceof vscode.CancellationError || isCancelledError(error);
 }
 
 export function errorMessage(error: unknown): string {

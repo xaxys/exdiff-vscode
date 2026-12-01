@@ -24,7 +24,7 @@ import {
 } from './changesView';
 import { isExDiffComment, type CommentManager } from './commentManager';
 import { diffTitle, openFileDiff, type Comparison, type Side } from './diff';
-import { info, registerCommand, shortErrorMessage, warn } from './errors';
+import { info, isCancellation, registerCommand, shortErrorMessage, warn } from './errors';
 import type { UiHost } from './host';
 import { findStaleSnapshots, pruneStaleSnapshots } from './maintenance';
 import { withExProgress } from './progress';
@@ -483,7 +483,11 @@ export function registerCommands(
       deleteSnapshots,
     );
     if (choice !== deleteSnapshots) return;
-    const result = await cleanSnapshots(repo, host.getConfig());
+    const result = await withExProgress(
+      vscode.l10n.t('Deleting snapshots…'),
+      async (report, signal) =>
+        await cleanSnapshots(repo, host.getConfig(), { onProgress: report, signal }),
+    );
     await info(
       vscode.l10n.t(
         'ExDiff: Removed {0} workspace folder(s) and deleted {1} snapshot folder(s)',
@@ -559,7 +563,11 @@ export function registerCommands(
     );
     if (choice !== deleteLabel) return;
 
-    const result = await pruneStaleSnapshots(repo, cfg);
+    const result = await withExProgress(
+      vscode.l10n.t('Deleting stale snapshots…'),
+      async (report, signal) =>
+        await pruneStaleSnapshots(repo, cfg, { onProgress: report, signal }),
+    );
     await info(vscode.l10n.t('ExDiff: Deleted {0} snapshot folder(s)', result.removed));
   });
 }
@@ -729,9 +737,10 @@ async function openFileStaged(host: UiHost, uri: vscode.Uri | undefined): Promis
   try {
     indexTree = await withExProgress(
       vscode.l10n.t('Reading the index…'),
-      async () => await writeTreeFromIndex(target.repo, cfg.gitPath),
+      async (_report, signal) => await writeTreeFromIndex(target.repo, cfg.gitPath, signal),
     );
   } catch (error) {
+    if (isCancellation(error)) return;
     await warn(
       vscode.l10n.t(
         'ExDiff: Cannot read the index (unresolved conflicts?): {0}',
@@ -765,7 +774,8 @@ async function openBaseSide(host: UiHost, uri: vscode.Uri | undefined): Promise<
   const baseLabel = `${base.ref}@${base.sha.slice(0, 7)}`;
   const paths = await withExProgress(
     vscode.l10n.t('Preparing snapshot "base" ({0})…', baseLabel),
-    async (report) => await ensureSnapshot(target.repo, 'base', base.sha, cfg, { onProgress: report }),
+    async (report, signal) =>
+      await ensureSnapshot(target.repo, 'base', base.sha, cfg, { onProgress: report, signal }),
   );
 
   const absolute = resolveInside(paths.dir, target.relPath);
@@ -1420,7 +1430,13 @@ async function restoreActiveSnapshotFile(host: UiHost, arg: unknown): Promise<vo
     }
     if (!resolved.snapshotSlot) continue;
 
-    const outcome = await restoreSnapshotFile(resolved.repo, resolved.snapshotSlot, resolved.relPath, cfg);
+    const outcome = await withExProgress(
+      vscode.l10n.t('Restoring snapshot file…'),
+      async (_report, signal) =>
+        await restoreSnapshotFile(resolved.repo, resolved.snapshotSlot!, resolved.relPath, cfg, {
+          signal,
+        }),
+    );
     if (outcome.restored) {
       restoredLabels.push(`${resolved.snapshotSlot}/${resolved.relPath}`);
     } else if (outcome.reason === 'missing-meta') {

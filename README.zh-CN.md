@@ -193,6 +193,7 @@ rebase 之后列出 `git range-diff` 报告的 commit 对：
 - ExDiff 用临时 index 和 `git checkout-index` 把 revision 物化到 `<repoRoot>/.exdiff/<快照>`。快照里没有 `.git`，不会被识别成另一个仓库。
 - 通过 `vscode.workspace.updateWorkspaceFolders()` 把快照目录加入工作区，语言服务器才会索引它。
 - revision 变化时增量更新快照；revision 不变时直接复用。
+- 所有长耗时后台任务（快照全量物化与分批增量更新、删除/清理快照、PR 与远程拉取、创建/更新/移除 worktree、读取 ref、运行 `git range-diff` 等）均支持在进度通知中点击**取消**：会立即终止底层 `git`/`gh` 子进程树并保持快照与 worktree 状态一致，方便随时重试。
 - `.exdiff` 自带 `.gitignore`，所以快照、sidecar 和临时文件不会出现在 `git status` 中。
 - **base 比较**使用 `exdiff.baseRef` 与 `HEAD` 的 merge-base（分叉点）；`auto` 会优先读取 `<gitdir>/exdiff-state.json` 的审阅提示，再从分支 reflog 的创建点或最近的分支分叉推导 base，不会把 base 分支后来新增的 commit 混进来。
 - 查看 diff 不写你的工作区、index、ref 或 reflog（`git write-tree` 只会为 staged-only 比较写入一个不可达的 tree 对象）；仅在你主动执行**检出 PR / 分支开始审阅…**与 **审阅 Worktree** 管理命令时才会按需 fetch 或增删 worktree。

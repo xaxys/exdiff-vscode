@@ -2,6 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
 import type { ExDiffConfig, RepoInfo, SnapshotMeta, SnapshotPaths } from './types';
+import { CancelledError, isCancelledError, throwIfAborted } from './types';
 import { changedFiles, execGit, git } from './git';
 import { expandTemplate, isPathInside, relativeInside, toPosix } from './paths';
 import { DEFAULT_CONFIG } from './settings';
@@ -65,13 +66,17 @@ export async function ensureSnapshot(
   slot: string,
   sha: string,
   cfg: ExDiffConfig,
-  opts?: { force?: boolean; onProgress?: SnapshotProgress },
+  opts?: { force?: boolean; onProgress?: SnapshotProgress; signal?: AbortSignal },
 ): Promise<SnapshotPaths> {
+  const signal = opts?.signal;
+  throwIfAborted(signal);
+
   const paths = resolveSnapshotPaths(repo, slot, cfg.snapshotDirTemplate);
   const targetSha = sha.trim();
   if (!targetSha) throw new Error('ensureSnapshot() requires a commit or tree SHA');
 
   const progress = (message: string): void => {
+    if (signal?.aborted) return;
     try {
       opts?.onProgress?.(message);
     } catch {
@@ -79,32 +84,41 @@ export async function ensureSnapshot(
     }
   };
 
-  return await withSlotLock(paths.dir, async () => {
-    const meta = await readSnapshotMeta(paths);
-    const dirExists = await pathExists(paths.dir);
+  return await withSlotLock(
+    paths.dir,
+    async () => {
+      throwIfAborted(signal);
+      const meta = await readSnapshotMeta(paths);
+      const dirExists = await pathExists(paths.dir);
 
-    if (!opts?.force && meta && meta.sha === targetSha && dirExists) {
-      return paths;
-    }
-
-    if (!opts?.force && meta && dirExists) {
-      progress(`ExDiff: updating snapshot "${slot}" (${shortSha(meta.sha)} → ${shortSha(targetSha)})`);
-      try {
-        await syncIncremental(repo, paths, meta.sha, targetSha, cfg, progress);
-        await writeSnapshotMeta(paths, slot, targetSha);
+      if (!opts?.force && meta && meta.sha === targetSha && dirExists) {
         return paths;
-      } catch (error) {
-        progress(
-          `ExDiff: incremental update of "${slot}" failed (${errorMessage(error)}); rebuilding from scratch`,
-        );
       }
-    }
 
-    progress(`ExDiff: materializing snapshot "${slot}" at ${shortSha(targetSha)}`);
-    await materializeFull(repo, paths, targetSha, cfg, progress);
-    await writeSnapshotMeta(paths, slot, targetSha);
-    return paths;
-  });
+      if (!opts?.force && meta && dirExists) {
+        progress(`ExDiff: updating snapshot "${slot}" (${shortSha(meta.sha)} → ${shortSha(targetSha)})`);
+        try {
+          await syncIncremental(repo, paths, slot, meta.sha, targetSha, cfg, progress, signal);
+          throwIfAborted(signal);
+          await writeSnapshotMeta(paths, slot, targetSha);
+          return paths;
+        } catch (error) {
+          if (isCancelledError(error)) throw error;
+          progress(
+            `ExDiff: incremental update of "${slot}" failed (${errorMessage(error)}); rebuilding from scratch`,
+          );
+        }
+      }
+
+      throwIfAborted(signal);
+      progress(`ExDiff: materializing snapshot "${slot}" at ${shortSha(targetSha)}`);
+      await materializeFull(repo, paths, slot, targetSha, cfg, progress, signal);
+      throwIfAborted(signal);
+      await writeSnapshotMeta(paths, slot, targetSha);
+      return paths;
+    },
+    signal,
+  );
 }
 
 /** Reads `<snapshotRoot>/<slot>.json`. Returns `null` when missing or malformed. */
@@ -187,47 +201,69 @@ export async function restoreSnapshotFile(
   slot: string,
   relPath: string,
   cfg: ExDiffConfig,
+  opts?: { signal?: AbortSignal },
 ): Promise<RestoreSnapshotFileResult> {
+  const signal = opts?.signal;
+  throwIfAborted(signal);
+
   const paths = resolveSnapshotPaths(repo, slot, cfg.snapshotDirTemplate);
   const safe = assertInsideSnapshot(paths.dir, relPath);
 
-  return await withSlotLock(paths.dir, async () => {
-    const meta = await readSnapshotMeta(paths);
-    if (!meta) return { restored: false, reason: 'missing-meta' };
+  return await withSlotLock(
+    paths.dir,
+    async () => {
+      throwIfAborted(signal);
+      const meta = await readSnapshotMeta(paths);
+      if (!meta) return { restored: false, reason: 'missing-meta' };
 
-    await ensureSnapshotRoot(paths.root);
-    await fs.mkdir(paths.dir, { recursive: true });
+      await ensureSnapshotRoot(paths.root);
+      await fs.mkdir(paths.dir, { recursive: true });
+      throwIfAborted(signal);
 
-    const indexFile = await createTempIndexPath(paths.root);
-    try {
-      const env: NodeJS.ProcessEnv = { GIT_INDEX_FILE: indexFile, GIT_WORK_TREE: paths.dir };
-      await git(['read-tree', meta.sha], { cwd: repo.root, gitPath: cfg.gitPath, env });
+      const indexFile = await createTempIndexPath(paths.root);
+      try {
+        const env: NodeJS.ProcessEnv = { GIT_INDEX_FILE: indexFile, GIT_WORK_TREE: paths.dir };
+        await git(['read-tree', meta.sha], { cwd: repo.root, gitPath: cfg.gitPath, env, signal });
 
-      const inTree = await execGit(['ls-files', '--error-unmatch', '--', safe], {
-        cwd: repo.root,
-        gitPath: cfg.gitPath,
-        env,
-      });
-      if (inTree.exitCode !== 0) {
-        await removeFileAndPrune(paths.dir, safe);
-        return { restored: true, reason: 'removed', sha: meta.sha };
+        const inTree = await execGit(['ls-files', '--error-unmatch', '--', safe], {
+          cwd: repo.root,
+          gitPath: cfg.gitPath,
+          env,
+          signal,
+        });
+        if (inTree.exitCode !== 0) {
+          throwIfAborted(signal);
+          await removeFileAndPrune(paths.dir, safe);
+          return { restored: true, reason: 'removed', sha: meta.sha };
+        }
+
+        await checkoutPaths(repo, paths.dir, [safe], env, cfg.gitPath, signal);
+        return { restored: true, sha: meta.sha };
+      } finally {
+        await rmQuiet(indexFile);
       }
-
-      await checkoutPaths(repo, paths.dir, [safe], env, cfg.gitPath);
-      return { restored: true, sha: meta.sha };
-    } finally {
-      await fs.rm(indexFile, { force: true });
-    }
-  });
+    },
+    signal,
+  );
 }
 
 /** Deletes `dir` recursively and the sidecar. Also drops `root` when it became empty. */
-export async function removeSnapshot(paths: SnapshotPaths): Promise<void> {
-  await withSlotLock(paths.dir, async () => {
-    await fs.rm(paths.dir, { recursive: true, force: true });
-    await fs.rm(paths.meta, { force: true });
-    await pruneRootIfEmpty(paths.root);
-  });
+export async function removeSnapshot(
+  paths: SnapshotPaths,
+  opts?: { signal?: AbortSignal },
+): Promise<void> {
+  const signal = opts?.signal;
+  throwIfAborted(signal);
+  await withSlotLock(
+    paths.dir,
+    async () => {
+      throwIfAborted(signal);
+      await fs.rm(paths.dir, { recursive: true, force: true });
+      await fs.rm(paths.meta, { force: true });
+      await pruneRootIfEmpty(paths.root);
+    },
+    signal,
+  );
 }
 
 /**
@@ -261,40 +297,53 @@ async function pruneRootIfEmpty(root: string): Promise<void> {
 async function materializeFull(
   repo: RepoInfo,
   paths: SnapshotPaths,
+  slot: string,
   sha: string,
   cfg: ExDiffConfig,
   progress: SnapshotProgress,
+  signal?: AbortSignal,
 ): Promise<void> {
+  throwIfAborted(signal);
   await ensureSnapshotRoot(paths.root);
   const indexFile = await createTempIndexPath(paths.root);
   try {
     const env: NodeJS.ProcessEnv = { GIT_INDEX_FILE: indexFile };
-    // Populate the throw-away index first: if `sha` is bad, the old snapshot survives.
-    await git(['read-tree', sha], { cwd: repo.root, gitPath: cfg.gitPath, env });
+    // Populate the throw-away index first: if `sha` is bad or cancelled here,
+    // the old snapshot and its sidecar survive untouched.
+    await git(['read-tree', sha], { cwd: repo.root, gitPath: cfg.gitPath, env, signal });
+    throwIfAborted(signal);
 
+    // Mark the sidecar partial before mutating disk so cancellation never
+    // leaves a stale SHA pointing at a half-written tree.
+    await writePartialSnapshotMeta(paths, slot);
     await fs.rm(paths.dir, { recursive: true, force: true });
+    throwIfAborted(signal);
     await fs.mkdir(paths.dir, { recursive: true });
+    throwIfAborted(signal);
 
     progress(`ExDiff: checking out ${shortSha(sha)} into ${paths.dir}`);
     await git(['checkout-index', '-a', '-f'], {
       cwd: repo.root,
       gitPath: cfg.gitPath,
       env: { ...env, GIT_WORK_TREE: paths.dir },
+      signal,
     });
   } finally {
-    await fs.rm(indexFile, { force: true });
+    await rmQuiet(indexFile);
   }
 }
 
 async function syncIncremental(
   repo: RepoInfo,
   paths: SnapshotPaths,
+  slot: string,
   fromSha: string,
   toSha: string,
   cfg: ExDiffConfig,
   progress: SnapshotProgress,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const changes = await changedFiles(repo, fromSha, toSha, cfg.gitPath);
+  const changes = await changedFiles(repo, fromSha, toSha, cfg.gitPath, signal);
   if (changes.length === 0) return;
 
   await ensureSnapshotRoot(paths.root);
@@ -318,20 +367,40 @@ async function syncIncremental(
     }
   }
 
-  for (const relPath of toDelete) {
-    await removeFileAndPrune(paths.dir, relPath);
-  }
-  if (toCheckout.length === 0) return;
-
-  const indexFile = await createTempIndexPath(paths.root);
+  let indexFile: string | undefined;
+  let env: NodeJS.ProcessEnv | undefined;
   try {
-    const env: NodeJS.ProcessEnv = { GIT_INDEX_FILE: indexFile, GIT_WORK_TREE: paths.dir };
-    await git(['read-tree', toSha], { cwd: repo.root, gitPath: cfg.gitPath, env });
+    if (toCheckout.length > 0) {
+      indexFile = await createTempIndexPath(paths.root);
+      env = { GIT_INDEX_FILE: indexFile, GIT_WORK_TREE: paths.dir };
+      // Read the target tree before touching `paths.dir` so cancelling during
+      // `read-tree` leaves the previous snapshot intact.
+      await git(['read-tree', toSha], { cwd: repo.root, gitPath: cfg.gitPath, env, signal });
+    }
+
+    throwIfAborted(signal);
+    // Invalidate the sidecar right before the first on-disk mutation so a
+    // mid-update cancellation can never mistake a partial tree for `fromSha`.
+    await writePartialSnapshotMeta(paths, slot);
+
+    if (toDelete.length > 0) {
+      progress(`ExDiff: removing ${toDelete.length} file(s) in ${paths.dir}`);
+      for (const relPath of toDelete) {
+        throwIfAborted(signal);
+        await removeFileAndPrune(paths.dir, relPath);
+      }
+    }
+
+    if (toCheckout.length === 0 || !env) return;
 
     progress(`ExDiff: updating ${toCheckout.length} file(s) in ${paths.dir}`);
-    await checkoutPaths(repo, paths.dir, toCheckout, env, cfg.gitPath);
+    await checkoutPaths(repo, paths.dir, toCheckout, env, cfg.gitPath, signal, (completed, total) => {
+      if (completed < total) {
+        progress(`ExDiff: updating ${completed}/${total} file(s) in ${paths.dir}`);
+      }
+    });
   } finally {
-    await fs.rm(indexFile, { force: true });
+    if (indexFile) await rmQuiet(indexFile);
   }
 }
 
@@ -341,6 +410,8 @@ async function checkoutPaths(
   relPaths: string[],
   env: NodeJS.ProcessEnv,
   gitPath: string | undefined,
+  signal?: AbortSignal,
+  onBatchProgress?: (completed: number, total: number) => void,
 ): Promise<void> {
   const verified: string[] = [];
   const seen = new Set<string>();
@@ -356,12 +427,17 @@ async function checkoutPaths(
   // failures (permissions, length limits) out of the git batches.
   const directories = new Set(verified.map((relPath) => path.dirname(path.resolve(snapshotDir, relPath))));
   for (const directory of directories) {
+    throwIfAborted(signal);
     await fs.mkdir(directory, { recursive: true });
   }
 
+  let completed = 0;
   for (const batch of chunkPaths(verified)) {
+    throwIfAborted(signal);
     // `-f` must come before `--`; paths are posix and relative to the repo root.
-    await git(['checkout-index', '-f', '--', ...batch], { cwd: repo.root, gitPath, env });
+    await git(['checkout-index', '-f', '--', ...batch], { cwd: repo.root, gitPath, env, signal });
+    completed += batch.length;
+    onBatchProgress?.(completed, verified.length);
   }
 }
 
@@ -491,6 +567,24 @@ async function writeSnapshotMeta(paths: SnapshotPaths, slot: string, sha: string
   }
 }
 
+/**
+ * Marks `<root>/<slot>.json` as in-progress (`sha: ""`) before mutating the
+ * snapshot tree. `readSnapshotMeta` treats an empty SHA as invalid (triggering
+ * a clean full rebuild on the next run), while `listSnapshotPaths` still
+ * recognizes the slot so `Clean Snapshots` can delete it.
+ */
+async function writePartialSnapshotMeta(paths: SnapshotPaths, slot: string): Promise<void> {
+  await writeSnapshotMeta(paths, slot, '');
+}
+
+async function rmQuiet(target: string): Promise<void> {
+  try {
+    await fs.rm(target, { force: true, maxRetries: 3, retryDelay: 100 });
+  } catch {
+    // Best-effort cleanup of throw-away files; never mask the primary error.
+  }
+}
+
 async function pathExists(candidate: string): Promise<boolean> {
   try {
     await fs.stat(candidate);
@@ -500,9 +594,20 @@ async function pathExists(candidate: string): Promise<boolean> {
   }
 }
 
-function withSlotLock<T>(key: string, task: () => Promise<T>): Promise<T> {
+function withSlotLock<T>(
+  key: string,
+  task: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (signal?.aborted) return Promise.reject(new CancelledError());
+
   const previous = slotLocks.get(key) ?? Promise.resolve();
-  const run = previous.then(task, task);
+  let started = false;
+  const run = previous.then(async () => {
+    if (signal?.aborted) throw new CancelledError();
+    started = true;
+    return await task();
+  });
   const tail = run.then(
     () => undefined,
     () => undefined,
@@ -511,7 +616,41 @@ function withSlotLock<T>(key: string, task: () => Promise<T>): Promise<T> {
   void tail.then(() => {
     if (slotLocks.get(key) === tail) slotLocks.delete(key);
   });
-  return run;
+
+  if (!signal) return run;
+
+  // Reject immediately if cancelled while still waiting behind another operation
+  // on the same slot. Once `started` is true, `task` handles `signal` itself so
+  // its `finally` cleanup finishes before the returned promise settles.
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onAbort = (): void => {
+      if (settled || started) return;
+      settled = true;
+      reject(new CancelledError());
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    run.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        if (!settled) {
+          settled = true;
+          resolve(value);
+        }
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        if (!settled) {
+          settled = true;
+          reject(error);
+        }
+      },
+    );
+  });
 }
 
 function shortSha(sha: string): string {

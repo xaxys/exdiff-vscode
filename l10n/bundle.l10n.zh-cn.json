@@ -231,5 +231,10 @@
   "Base ref: {0}": "Base ref：{0}",
   "Has uncommitted changes": "存在未提交改动",
   "Missing on disk — can be pruned": "磁盘目录已缺失 — 可清理记录",
-  "Open Worktree": "打开 Worktree"
+  "Open Worktree": "打开 Worktree",
+  "Cancelling…": "正在取消…",
+  "Deleting snapshots…": "正在删除快照…",
+  "Deleting stale snapshots…": "正在清理过期快照…",
+  "Deleting snapshot \"{0}\" ({1}/{2})…": "正在删除快照 \"{0}\"（{1}/{2}）…",
+  "Restoring snapshot file…": "正在还原快照文件…"
 }

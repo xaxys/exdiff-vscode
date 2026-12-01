@@ -1,6 +1,8 @@
 import * as path from 'node:path';
+import * as vscode from 'vscode';
 
 import type { ExDiffConfig, RepoInfo, SnapshotPaths } from '../core/types';
+import { throwIfAborted } from '../core/types';
 import { readSnapshotMeta, removeSnapshot, selectStaleSnapshots } from '../core/snapshot';
 import { detachSnapshotDirs } from './workspaceFolders';
 import { listSnapshotPaths } from './snapshots';
@@ -48,15 +50,32 @@ export async function findStaleSnapshots(
 export async function pruneStaleSnapshots(
   repo: RepoInfo,
   cfg: ExDiffConfig,
-  options: { onlyAdHoc?: boolean; now?: number } = {},
+  options: {
+    onlyAdHoc?: boolean;
+    now?: number;
+    onProgress?: (message: string) => void;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<PruneResult> {
+  const { onProgress, signal } = options;
+  throwIfAborted(signal);
+
   const stale = await findStaleSnapshots(repo, cfg, options);
   if (stale.length === 0) return { removed: 0, slots: [] };
 
+  throwIfAborted(signal);
   await detachSnapshotDirs(stale.map((entry) => entry.paths.dir));
-  for (const entry of stale) {
-    await removeSnapshot(entry.paths);
+
+  const removedSlots: string[] = [];
+  for (let index = 0; index < stale.length; index += 1) {
+    throwIfAborted(signal);
+    const entry = stale[index];
+    onProgress?.(
+      vscode.l10n.t('Deleting snapshot "{0}" ({1}/{2})…', entry.slot, index + 1, stale.length),
+    );
+    await removeSnapshot(entry.paths, { signal });
+    removedSlots.push(entry.slot);
   }
 
-  return { removed: stale.length, slots: stale.map((entry) => entry.slot) };
+  return { removed: removedSlots.length, slots: removedSlots };
 }

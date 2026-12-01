@@ -3,7 +3,8 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 
 import type { ExDiffConfig, RepoInfo, SnapshotPaths } from '../core/types';
-import { removeSnapshot, resolveSnapshotPaths } from '../core/snapshot';
+import { throwIfAborted } from '../core/types';
+import { readSnapshotMeta, removeSnapshot, resolveSnapshotPaths } from '../core/snapshot';
 import { errorMessage, warn } from './errors';
 import { isDirectory, isSameOrInside, listSnapshotPaths, normalize, readdirSafe } from './snapshots';
 
@@ -75,6 +76,8 @@ export async function attachSnapshots(
   const entries: { uri: vscode.Uri; name: string }[] = [];
   for (const paths of await listSnapshotPaths(repo, cfg)) {
     if (isAttached(paths.dir)) continue;
+    // Skip partial/interrupted snapshots whose sidecar has no completed SHA.
+    if (!(await readSnapshotMeta(paths))) continue;
     entries.push({ uri: vscode.Uri.file(paths.dir), name: snapshotFolderName(repo, paths) });
   }
   if (entries.length === 0) return 0;
@@ -162,15 +165,32 @@ async function removeFolders(shouldRemove: (folder: vscode.WorkspaceFolder) => b
 export async function cleanSnapshots(
   repo: RepoInfo,
   cfg: ExDiffConfig,
+  options: { onProgress?: (message: string) => void; signal?: AbortSignal } = {},
 ): Promise<{ detached: number; removed: number }> {
-  const detached = await detachSnapshots(repo, cfg);
+  const { onProgress, signal } = options;
+  throwIfAborted(signal);
 
+  const detached = await detachSnapshots(repo, cfg);
+  throwIfAborted(signal);
+
+  const snapshots = await listSnapshotPaths(repo, cfg);
   let removed = 0;
-  for (const paths of await listSnapshotPaths(repo, cfg)) {
-    await removeSnapshot(paths);
+  for (let index = 0; index < snapshots.length; index += 1) {
+    throwIfAborted(signal);
+    const paths = snapshots[index];
+    onProgress?.(
+      vscode.l10n.t(
+        'Deleting snapshot "{0}" ({1}/{2})…',
+        path.basename(paths.dir),
+        index + 1,
+        snapshots.length,
+      ),
+    );
+    await removeSnapshot(paths, { signal });
     removed += 1;
   }
 
+  throwIfAborted(signal);
   const root = resolveSnapshotPaths(repo, 'base', cfg.snapshotDirTemplate).root;
   await removeOrphanArtifacts(root);
 

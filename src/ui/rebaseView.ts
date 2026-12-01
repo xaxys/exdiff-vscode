@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import type { ExDiffConfig, RangeDiffPair, RebaseRanges, RepoInfo } from '../core/types';
 import { deriveRebaseRanges, rangeDiff } from '../core/git';
 import { parseRangeDiff, relationshipLabel, splitPairPatches } from '../core/rangeDiff';
-import { errorMessage, info, warn } from './errors';
+import { errorMessage, info, isCancellation, warn } from './errors';
 import type { UiHost } from './host';
 import { withExProgress } from './progress';
 import { resolveActiveRepo } from './repo';
@@ -70,9 +70,10 @@ export class RebaseView
     try {
       ranges = await withExProgress(
         vscode.l10n.t('Detecting the last rebase…'),
-        async () => await deriveRebaseRanges(repo, cfg.gitPath),
+        async (_report, signal) => await deriveRebaseRanges(repo, cfg.gitPath, signal),
       );
     } catch (error) {
+      if (isCancellation(error)) return;
       this.setEmpty(vscode.l10n.t('Failed to detect the rebase: {0}', errorMessage(error)));
       await warn(vscode.l10n.t('ExDiff: Failed to detect the rebase: {0}', errorMessage(error)));
       return;
@@ -134,7 +135,7 @@ export class RebaseView
     const cfg = this.host.getConfig();
     const output = await withExProgress(
       vscode.l10n.t('Loading patch for pair {0}…', index),
-      async () => await this.runRangeDiff(repo, ranges, cfg, true),
+      async (_report, signal) => await this.runRangeDiff(repo, ranges, cfg, true, signal),
     );
     const chunks = splitPairPatches(output);
     const chunk = chunks[index - 1];
@@ -160,7 +161,7 @@ export class RebaseView
     const cfg = this.host.getConfig();
     const output = await withExProgress(
       vscode.l10n.t('Loading the full range diff…'),
-      async () => await this.runRangeDiff(repo, ranges, cfg, true),
+      async (_report, signal) => await this.runRangeDiff(repo, ranges, cfg, true, signal),
     );
     const content = output.trim().length > 0 ? output : vscode.l10n.t('(no patch)');
     await this.showDocument('range-diff', content);
@@ -226,7 +227,7 @@ export class RebaseView
     try {
       const output = await withExProgress(
         vscode.l10n.t('Running git range-diff…'),
-        async () => await this.runRangeDiff(repo, ranges, cfg, false),
+        async (_report, signal) => await this.runRangeDiff(repo, ranges, cfg, false, signal),
       );
       this.pairs = parseRangeDiff(output);
       this.emptyMessage =
@@ -234,6 +235,7 @@ export class RebaseView
           ? vscode.l10n.t('No commit pair between the two rebase ranges')
           : null;
     } catch (error) {
+      if (isCancellation(error)) return;
       this.pairs = [];
       this.emptyMessage = vscode.l10n.t('range-diff failed: {0}', errorMessage(error));
     }
@@ -245,12 +247,13 @@ export class RebaseView
     ranges: RebaseRanges,
     cfg: ExDiffConfig,
     patch: boolean,
+    signal?: AbortSignal,
   ): Promise<string> {
     return await rangeDiff(
       repo,
       { base: ranges.oldBase, tip: ranges.oldTip },
       { base: ranges.newBase, tip: ranges.newTip },
-      patch ? { patch: true } : undefined,
+      patch ? { patch: true, signal } : { signal },
       cfg.gitPath,
     );
   }

@@ -4,7 +4,7 @@ import { resolveRepo } from './core/git';
 import { ChangesHighlightDecorationProvider, ChangesView } from './ui/changesView';
 import { registerCommands } from './ui/commands';
 import { CommentManager } from './ui/commentManager';
-import { reportError, errorMessage } from './ui/errors';
+import { reportError, errorMessage, isCancellation } from './ui/errors';
 import { createHost, type UiHost } from './ui/host';
 import { pruneStaleSnapshots } from './ui/maintenance';
 import { RebaseView, RANGE_SCHEME } from './ui/rebaseView';
@@ -60,7 +60,9 @@ export function activate(context: vscode.ExtensionContext): void {
   output.appendLine(`[${new Date().toISOString()}] ExDiff activated`);
 
   void maintainSnapshots(host).catch((error: unknown) => reportError(output, 'activate', error));
-  void rebaseView.restoreFromCache().catch((error: unknown) => reportError(output, 'restoreRebase', error));
+  void rebaseView.restoreFromCache().catch((error: unknown) => {
+    if (!isCancellation(error)) reportError(output, 'restoreRebase', error);
+  });
 }
 
 export function deactivate(): void {

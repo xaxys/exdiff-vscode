@@ -58,7 +58,7 @@ export async function compareRefs(host: UiHost, view: ChangesView): Promise<void
 
   const refs = await withExProgress(
     vscode.l10n.t('Reading refs…'),
-    async () => await collectRefs(repo, cfg.gitPath),
+    async (_report, signal) => await collectRefs(repo, cfg.gitPath, signal),
   );
   if (refs.length === 0) {
     await warn(vscode.l10n.t('ExDiff: The repository has no refs'));
@@ -130,7 +130,7 @@ export async function pickBaseRef(host: UiHost, view: ChangesView): Promise<void
 
   const refs = await withExProgress(
     vscode.l10n.t('Reading refs…'),
-    async () => await collectRefs(repo, cfg.gitPath),
+    async (_report, signal) => await collectRefs(repo, cfg.gitPath, signal),
   );
   const items = buildItems(refs);
   items.unshift({ label: vscode.l10n.t('$(edit) Enter a custom revision…'), alwaysShow: true, custom: true });

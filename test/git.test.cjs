@@ -30,7 +30,7 @@ const {
   revParse,
   writeTreeFromIndex,
 } = require('../out/core/git.js');
-const { GitError } = require('../out/core/types.js');
+const { CancelledError, GitError, isCancelledError } = require('../out/core/types.js');
 const { collectRefs, parseReflog: parseReflogFromRefs } = require('../out/core/refs.js');
 const {
   amend,
@@ -662,4 +662,41 @@ test('resolveBase auto falls back to HEAD~1 on the only branch', async (t) => {
   assert.equal(base.ref, 'HEAD~1');
   assert.equal(base.sha, parent);
   assert.notEqual(base.sha, head);
+});
+
+test('execGit rejects immediately when signal is pre-aborted and kills in-flight processes on abort', async (t) => {
+  const repo = await createRepo();
+  t.after(() => cleanup(repo));
+
+  const preAborted = new AbortController();
+  preAborted.abort();
+
+  await assert.rejects(
+    () => execGit(['status'], { cwd: repo.dir, signal: preAborted.signal }),
+    (error) => error instanceof CancelledError && isCancelledError(error),
+  );
+  await assert.rejects(
+    () => resolveBase(repo.repoInfo, 'auto', undefined, preAborted.signal),
+    (error) => error instanceof CancelledError && isCancelledError(error),
+  );
+
+  // Use node itself as a predictable long-running executable to verify mid-flight cancellation.
+  const controller = new AbortController();
+  const startedAt = Date.now();
+  const timer = setTimeout(() => controller.abort(), 80);
+  t.after(() => clearTimeout(timer));
+
+  await assert.rejects(
+    () =>
+      execGit(['-e', 'setTimeout(() => {}, 30000)'], {
+        cwd: repo.dir,
+        gitPath: process.execPath,
+        signal: controller.signal,
+      }),
+    (error) => error instanceof CancelledError && isCancelledError(error),
+  );
+  assert.ok(
+    Date.now() - startedAt < 5000,
+    'aborted subprocess must terminate promptly instead of running to completion',
+  );
 });

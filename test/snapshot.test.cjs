@@ -24,6 +24,7 @@ const {
   restoreSnapshotFile,
 } = require('../out/core/snapshot.js');
 const { isPathInside } = require('../out/core/paths.js');
+const { CancelledError, isCancelledError } = require('../out/core/types.js');
 const { writeTreeFromIndex } = require('../out/core/git.js');
 const { DEFAULT_CONFIG } = require('../out/core/settings.js');
 const {
@@ -609,4 +610,142 @@ test('restoreSnapshotFile reverts an accidentally edited snapshot file without t
   const removed = await restoreSnapshotFile(repo.repoInfo, 'base', 'stray.txt', cfg);
   assert.deepEqual(removed, { restored: true, reason: 'removed', sha });
   assert.equal(fs.existsSync(path.join(paths.dir, 'stray.txt')), false);
+});
+
+test('ensureSnapshot supports cancellation mid-incremental update without falling back or corrupting cache', { timeout: 120000 }, async (t) => {
+  const repo = await createRepo();
+  t.after(() => cleanup(repo));
+
+  const c1 = commitFile(repo, 'keep.txt', 'keep\n', 'c1');
+
+  // Create >200 files so checkoutPaths runs across multiple git checkout-index batches.
+  for (let i = 0; i < 230; i += 1) {
+    writeFile(repo, `batch/file-${String(i).padStart(3, '0')}.txt`, `content-${i}\n`);
+  }
+  git(repo, ['add', '-A']);
+  git(repo, ['commit', '-m', 'c2: 230 files']);
+  const c2 = git(repo, ['rev-parse', 'HEAD']).trim();
+
+  const cfg = config();
+  const paths = await ensureSnapshot(repo.repoInfo, 'cancel-slot', c1, cfg);
+  assert.equal((await readSnapshotMeta(paths)).sha, c1);
+
+  // 1. Pre-aborted signal must reject immediately without touching existing snapshot.
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await assert.rejects(
+    () => ensureSnapshot(repo.repoInfo, 'cancel-slot', c2, cfg, { signal: preAborted.signal }),
+    (error) => error instanceof CancelledError && isCancelledError(error),
+  );
+  assert.equal((await readSnapshotMeta(paths)).sha, c1);
+
+  // 2. Abort right when multi-batch checkout starts (`updating 230 file(s)`):
+  //    must NOT fall back to full materialization and must invalidate the sidecar.
+  const controller = new AbortController();
+  const messages = [];
+  await assert.rejects(
+    () =>
+      ensureSnapshot(repo.repoInfo, 'cancel-slot', c2, cfg, {
+        signal: controller.signal,
+        onProgress: (msg) => {
+          messages.push(msg);
+          if (/updating \d+ file\(s\)/.test(msg)) {
+            controller.abort();
+          }
+        },
+      }),
+    (error) => error instanceof CancelledError && isCancelledError(error),
+  );
+
+  assert.equal(
+    messages.some((msg) => /rebuilding from scratch|materializing snapshot/i.test(msg)),
+    false,
+    `cancellation must not trigger full rebuild fallback; got: ${JSON.stringify(messages)}`,
+  );
+  assert.equal(
+    await readSnapshotMeta(paths),
+    null,
+    'sidecar must be invalidated once disk mutation starts so partial tree is never mistaken for c1',
+  );
+  assert.equal(fs.existsSync(paths.meta), true, 'partial sidecar file remains for cleanSnapshots discovery');
+
+  // 3. Subsequent call recovers cleanly (slot lock not poisoned) and matches c2 byte-for-byte.
+  const recovered = await ensureSnapshot(repo.repoInfo, 'cancel-slot', c2, cfg);
+  assert.equal((await readSnapshotMeta(recovered)).sha, c2);
+  assert.deepEqual(diffTrees(recovered.dir, repo.dir), EMPTY_DIFF);
+
+  // 4. Multi-batch incremental update without cancellation reports batch progress.
+  for (let i = 0; i < 230; i += 1) {
+    writeFile(repo, `batch/file-${String(i).padStart(3, '0')}.txt`, `v2-${i}\n`);
+  }
+  git(repo, ['add', '-A']);
+  git(repo, ['commit', '-m', 'c3: update 230 files']);
+  const c3 = git(repo, ['rev-parse', 'HEAD']).trim();
+
+  const batchMessages = [];
+  await ensureSnapshot(repo.repoInfo, 'cancel-slot', c3, cfg, {
+    onProgress: (msg) => batchMessages.push(msg),
+  });
+  assert.ok(
+    batchMessages.some((msg) => /updating \d+\/230 file\(s\)/.test(msg)),
+    `expected per-batch progress message; got: ${JSON.stringify(batchMessages)}`,
+  );
+  assert.equal((await readSnapshotMeta(paths)).sha, c3);
+});
+
+test('removeSnapshot respects pre-aborted signal and leaves snapshot intact', async (t) => {
+  const repo = await createRepo();
+  t.after(() => cleanup(repo));
+
+  const sha = commitFile(repo, 'a.txt', 'hello\n', 'c1');
+  const cfg = config();
+  const paths = await ensureSnapshot(repo.repoInfo, 'rm-cancel', sha, cfg);
+
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await assert.rejects(
+    () => removeSnapshot(paths, { signal: preAborted.signal }),
+    (error) => error instanceof CancelledError && isCancelledError(error),
+  );
+  assert.equal(fs.existsSync(paths.dir), true);
+  assert.equal((await readSnapshotMeta(paths)).sha, sha);
+});
+
+test('queued ensureSnapshot call cancelled while waiting on slot lock rejects immediately without disturbing active sync', { timeout: 120000 }, async (t) => {
+  const repo = await createRepo();
+  t.after(() => cleanup(repo));
+
+  const c1 = commitFile(repo, 'base.txt', 'v1\n', 'c1');
+  for (let i = 0; i < 80; i += 1) {
+    writeFile(repo, `q/f-${i}.txt`, `payload-${i}\n`);
+  }
+  git(repo, ['add', '-A']);
+  git(repo, ['commit', '-m', 'c2']);
+  const c2 = git(repo, ['rev-parse', 'HEAD']).trim();
+
+  const cfg = config();
+  const queuedController = new AbortController();
+
+  // Start Task A (materializing c2), immediately enqueue Task B (for c1) on the same slot,
+  // then abort Task B while Task A is still running.
+  const firstPromise = ensureSnapshot(repo.repoInfo, 'queue-slot', c2, cfg, {
+    onProgress: () => {
+      if (!queuedController.signal.aborted) {
+        queuedController.abort();
+      }
+    },
+  });
+  const secondPromise = ensureSnapshot(repo.repoInfo, 'queue-slot', c1, cfg, {
+    signal: queuedController.signal,
+  });
+
+  await assert.rejects(
+    () => secondPromise,
+    (error) => error instanceof CancelledError && isCancelledError(error),
+  );
+
+  // Task A must finish cleanly with c2 intact.
+  const firstPaths = await firstPromise;
+  assert.equal((await readSnapshotMeta(firstPaths)).sha, c2);
+  assert.deepEqual(diffTrees(firstPaths.dir, repo.dir), EMPTY_DIFF);
 });

@@ -11,6 +11,10 @@ export { parseReflog } from './git';
  * to import `refs.ts`; this module is the public surface required by the core
  * contract.
  */
-export async function collectRefs(repo: RepoInfo, gitPath?: string): Promise<RefInfo[]> {
-  return await listRefs(repo, gitPath);
+export async function collectRefs(
+  repo: RepoInfo,
+  gitPath?: string,
+  signal?: AbortSignal,
+): Promise<RefInfo[]> {
+  return await listRefs(repo, gitPath, signal);
 }

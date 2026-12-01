@@ -159,7 +159,8 @@ async function resolveSide(
 
   const paths = await withExProgress(
     vscode.l10n.t('Preparing snapshot "{0}" ({1})…', side.slot, side.label),
-    async (report) => await ensureSnapshot(repo, side.slot, side.sha, cfg, { onProgress: report }),
+    async (report, signal) =>
+      await ensureSnapshot(repo, side.slot, side.sha, cfg, { onProgress: report, signal }),
   );
 
   const absolute = resolveInside(paths.dir, relPath);

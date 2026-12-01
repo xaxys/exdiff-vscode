@@ -26,7 +26,7 @@ import {
 } from '../core/review';
 import type { Comparison, DiffRevealLocation } from './diff';
 import { openPathDiff } from './diff';
-import { errorMessage } from './errors';
+import { errorMessage, isCancellation } from './errors';
 import type { UiHost } from './host';
 import { resolveActiveRepo, resolveInside } from './repo';
 import { isSameOrInside, normalize } from './snapshots';
@@ -213,6 +213,7 @@ export class ChangesView implements vscode.TreeDataProvider<ChangesNode>, vscode
   private watchedRoot: string | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private refreshSequence = 0;
+  private refreshAbort: AbortController | null = null;
   private disposed = false;
 
   constructor(host: UiHost, options: ChangesViewOptions = {}) {
@@ -678,6 +679,8 @@ export class ChangesView implements vscode.TreeDataProvider<ChangesNode>, vscode
 
   dispose(): void {
     this.disposed = true;
+    this.refreshAbort?.abort();
+    this.refreshAbort = null;
     if (this.timer !== undefined) {
       clearTimeout(this.timer);
       this.timer = undefined;
@@ -741,6 +744,10 @@ export class ChangesView implements vscode.TreeDataProvider<ChangesNode>, vscode
 
   private async refreshNow(): Promise<void> {
     const token = ++this.refreshSequence;
+    this.refreshAbort?.abort();
+    const abortController = new AbortController();
+    this.refreshAbort = abortController;
+    const { signal } = abortController;
     const cfg = this.host.getConfig();
     let comparison: Comparison | null = null;
     let files: ChangedFile[] = [];
@@ -752,7 +759,7 @@ export class ChangesView implements vscode.TreeDataProvider<ChangesNode>, vscode
         comparison = this.comparison;
         if (!comparison) empty = vscode.l10n.t('No two refs selected for comparison yet');
       } else {
-        const loaded = await this.loadDefaultComparison(cfg);
+        const loaded = await this.loadDefaultComparison(cfg, signal);
         comparison = loaded.comparison;
         empty = loaded.message;
       }
@@ -767,12 +774,19 @@ export class ChangesView implements vscode.TreeDataProvider<ChangesNode>, vscode
             'The Changes view only supports comparisons where both sides are snapshots (the working tree side has no enumerable revision)',
           );
         } else {
-          const loaded = await changedFilesWithSignatures(comparison.repo, from, to, cfg.gitPath);
+          const loaded = await changedFilesWithSignatures(
+            comparison.repo,
+            from,
+            to,
+            cfg.gitPath,
+            signal,
+          );
           files = loaded.files;
           signatures = loaded.signatures;
         }
       }
     } catch (error) {
+      if (isCancellation(error) || signal.aborted) return;
       comparison = this.explicit ? this.comparison : null;
       files = [];
       signatures = new Map();
@@ -901,6 +915,7 @@ export class ChangesView implements vscode.TreeDataProvider<ChangesNode>, vscode
 
   private async loadDefaultComparison(
     cfg: ExDiffConfig,
+    signal?: AbortSignal,
   ): Promise<{ comparison: Comparison | null; message: string | null }> {
     const repo = await resolveActiveRepo(cfg);
     if (!repo) {
@@ -912,15 +927,16 @@ export class ChangesView implements vscode.TreeDataProvider<ChangesNode>, vscode
 
     this.watch(repo);
     return this.mode === 'amend'
-      ? await this.loadAmendComparison(repo, cfg)
-      : await this.loadBaseComparison(repo, cfg);
+      ? await this.loadAmendComparison(repo, cfg, signal)
+      : await this.loadBaseComparison(repo, cfg, signal);
   }
 
   private async loadBaseComparison(
     repo: RepoInfo,
     cfg: ExDiffConfig,
+    signal?: AbortSignal,
   ): Promise<{ comparison: Comparison | null; message: string | null }> {
-    const base = await resolveBase(repo, cfg.baseRef, cfg.gitPath);
+    const base = await resolveBase(repo, cfg.baseRef, cfg.gitPath, signal);
     if (!base) {
       return {
         comparison: null,
@@ -931,7 +947,7 @@ export class ChangesView implements vscode.TreeDataProvider<ChangesNode>, vscode
       };
     }
 
-    const head = await headSha(repo, cfg.gitPath);
+    const head = await headSha(repo, cfg.gitPath, signal);
     if (!head) return { comparison: null, message: vscode.l10n.t('The repository has no commits yet') };
 
     const baseLabel = `${base.ref}@${base.sha.slice(0, 7)}`;
@@ -950,13 +966,14 @@ export class ChangesView implements vscode.TreeDataProvider<ChangesNode>, vscode
   private async loadAmendComparison(
     repo: RepoInfo,
     cfg: ExDiffConfig,
+    signal?: AbortSignal,
   ): Promise<{ comparison: Comparison | null; message: string | null }> {
-    const head = await headSha(repo, cfg.gitPath);
+    const head = await headSha(repo, cfg.gitPath, signal);
     if (!head) {
       return { comparison: null, message: vscode.l10n.t('The repository has no commits yet') };
     }
 
-    const [latest] = await reflogEntries(repo, cfg.gitPath, 1);
+    const [latest] = await reflogEntries(repo, cfg.gitPath, 1, signal);
     if (!latest || !latest.message.startsWith('commit (amend)')) {
       return {
         comparison: null,
@@ -964,7 +981,7 @@ export class ChangesView implements vscode.TreeDataProvider<ChangesNode>, vscode
       };
     }
 
-    const amendSha = await revParse(repo, 'HEAD@{1}', cfg.gitPath);
+    const amendSha = await revParse(repo, 'HEAD@{1}', cfg.gitPath, signal);
     if (!amendSha) {
       return {
         comparison: null,
