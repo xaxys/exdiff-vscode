@@ -42,7 +42,7 @@ ExDiff：     [ 真实快照文件    ]  →  语言服务器 ✅  →  [ 工作
 ## 安装
 
 - **Marketplace**：从 Visual Studio Marketplace 安装 [ExDiff](https://marketplace.visualstudio.com/items?itemName=xaxys.ExDiff)。
-- **VSIX**：`code --install-extension exdiff-0.3.0.vsix`
+- **VSIX**：`code --install-extension exdiff-0.3.1.vsix`
 
 安装后重载窗口。
 

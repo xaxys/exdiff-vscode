@@ -2,6 +2,12 @@
 
 All notable changes to the ExDiff extension are documented here.
 
+## 0.3.1
+
+### Changed
+
+- Synchronized English and Simplified Chinese documentation (`README.md`, `README.zh-CN.md`) for all `0.3.0` commands, workflows, settings, and privacy/read-only notes.
+
 ## 0.3.0
 
 ### Added

@@ -42,7 +42,7 @@ Diffing is strictly read-only: ExDiff never modifies your working tree, index, r
 ## Install
 
 - **Marketplace**: install [ExDiff](https://marketplace.visualstudio.com/items?itemName=xaxys.ExDiff) from the Visual Studio Marketplace.
-- **VSIX**: `code --install-extension exdiff-0.3.0.vsix`
+- **VSIX**: `code --install-extension exdiff-0.3.1.vsix`
 
 Reload the window after installing.
 
