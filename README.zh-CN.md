@@ -26,8 +26,8 @@ ExDiff：     [ 真实快照文件    ]  →  语言服务器 ✅  →  [ 工作
 ## 功能
 
 - **两侧都有语言功能**：hover、Go to Definition（含 **在 Diff 中转到定义**）、Find References、Find Implementations（语言服务器支持时）和诊断。
-- **一键审阅 PR / 分支与 Worktree 管理**：在独立侧边栏 **审阅 Worktree** 视图中模糊筛选 GitHub PR、远程分支或本地分支，一键检出到隔离 worktree 或当前仓库，并通过 `<gitdir>/exdiff-state.json` 自动识别目标 base ref，完全不污染 `git status`。
-- **完整代码审阅工具链**：仿 GitHub 的「已审阅」复选框（默认原位显示，可一键切换分组折叠，文件修改自动重置）、持久文件高亮标记、代码块行内审阅评论与干净的 Markdown 导出、树形/列表视图切换，以及带行号映射的 **在工作区中打开此文件**。
+- **一键审阅 PR / 分支与 Worktree 管理**：在独立侧边栏 **审阅 Worktree** 视图中模糊筛选 GitHub PR、远程分支或本地分支，一键将真实本地分支或远程跟踪分支检出到隔离 worktree 或当前仓库（分支被其他 worktree 占用或本地分支已分叉时安全回退到 detached HEAD），并通过 `<gitdir>/exdiff-state.json` 自动识别目标 base ref，完全不污染 `git status`。
+- **完整代码审阅工具链**：仿 GitHub 的「已审阅」复选框（默认原位显示，可一键切换分组折叠，文件修改自动重置）、持久文件高亮标记、代码块行内审阅评论与独立的 **审阅评论** 侧边栏视图（点击直达 ExDiff diff 对应侧与行号，右键打开源文件，支持逐条/按文件删除与一键清空及干净的 Markdown 导出）、树形/列表视图切换，以及带行号映射的 **在工作区中打开此文件**。
 - **快照只读保护与一键还原**：会话级自动将 `.exdiff` 快照编辑器设为只读，避免误改，并支持一键还原。
 - **覆盖常见 Git 审阅场景**：分叉点 base 比较、`HEAD~1 ↔ HEAD`、上一次 `git commit --amend`、`git range-diff` rebase 复盘、仅已暂存 `HEAD ↔ index`，以及任意两个 ref 对比。
 - **无遥测**：无后台网络请求与遥测收集。
@@ -42,7 +42,7 @@ ExDiff：     [ 真实快照文件    ]  →  语言服务器 ✅  →  [ 工作
 ## 安装
 
 - **Marketplace**：从 Visual Studio Marketplace 安装 [ExDiff](https://marketplace.visualstudio.com/items?itemName=xaxys.ExDiff)。
-- **VSIX**：`code --install-extension exdiff-0.3.1.vsix`
+- **VSIX**：`code --install-extension exdiff-0.3.3.vsix`
 
 安装后重载窗口。
 
@@ -64,13 +64,14 @@ ExDiff：     [ 真实快照文件    ]  →  语言服务器 ✅  →  [ 工作
 | **ExDiff: Open Changes with HEAD (uncommitted)** | `HEAD` vs 工作区，包含未暂存和未跟踪改动。 |
 | **ExDiff: Open Changes with HEAD (staged only)** | `HEAD` vs index，只看已暂存改动。 |
 | **ExDiff: Show Changed Files** | 聚焦当前仓库的 **Changes** 视图。 |
+| **ExDiff: Show Review Comments** | 聚焦当前仓库的 **审阅评论（Review Comments）** 视图。 |
 | **ExDiff: Show Amend Changes** | 聚焦当前仓库的 **Amend Changes** 视图。 |
 | **ExDiff: Compare Two Refs…** | 选择任意两个分支、tag、commit 或 reflog 条目，列出改动文件。 |
-| **ExDiff: Checkout PR / Branch for Review…** | 模糊筛选 GitHub PR（支持 PR 编号、链接或通过 `gh` 加载 Open PR 列表）、远程分支或本地分支，一键检出到独立的 Git worktree 或当前仓库，并将目标 base ref 记录在 `<gitdir>/exdiff-state.json` 中（不污染 `git status`）供 `auto` 自动识别。 |
+| **ExDiff: Checkout PR / Branch for Review…** | 模糊筛选 GitHub PR（支持 PR 编号、链接或通过 `gh` 加载 Open PR 列表）、远程分支或本地分支，一键检出到独立的 Git worktree 或当前仓库——选择本地/远程分支时会真实附着分支或创建远程跟踪分支（若分支已被其他 worktree 占用或本地同名分支指向不同提交则安全回退为 detached HEAD 并提示），并将目标 base ref 记录在 `<gitdir>/exdiff-state.json` 中（不污染 `git status`）供 `auto` 自动识别。 |
 | **ExDiff: Manage / Remove Review Worktrees…** | 列出当前仓库关联的 Git worktree，支持一键重新打开、安全移除或清理失效记录。 |
 | **ExDiff: Show Rebase Changes** | 推断最近一次 rebase，显示 `git range-diff` 的 commit 对和逐对 patch。 |
 | **ExDiff: Open Base Version of This File** | 把 base 版本作为普通编辑器打开，获得完整语言服务器能力。 |
-| **ExDiff: Open File in Working Tree** | 从改动文件列表、diff 界面、快照文件或 rebase patch 直接打开原项目（工作区）中的对应文件，并自动映射到当前光标对应的行。 |
+| **ExDiff: Open File in Working Tree** | 从改动文件列表、**审阅评论**列表、diff 界面、快照文件或 rebase patch 直接打开原项目（工作区）中的对应文件，并自动映射到当前光标或评论对应的行。 |
 | **ExDiff: Go to Definition in Diff** | 跳转到光标处符号的定义：若目标文件位于当前 **Changes** / **Amend Changes** 列表中，则直接在同一比较的 diff 界面打开并定位到对应行；否则回退到普通文件跳转。 |
 | **ExDiff: Mark File as Viewed / Unviewed** | 标记或取消当前文件的「已审阅」状态（也可直接点击侧边栏复选框或 diff 标题栏按钮）。默认原位显示复选框不改变文件顺序，也可在标题栏一键切换为折叠到 `已审阅（N）` 分组；文件修改时自动重置标记。 |
 | **ExDiff: Mark File as Viewed and Open Next** | 将当前文件标记为已审阅，并立即打开下一个未审阅文件的 diff。 |
@@ -80,12 +81,13 @@ ExDiff：     [ 真实快照文件    ]  →  语言服务器 ✅  →  [ 工作
 | **ExDiff: Highlight File / Remove Highlight** | 对重点或大改动文件添加高亮标记（`★`）便于回头复看；不随提交/修改消除，仅在文件离开 diff 时自动清理。 |
 | **ExDiff: Clear All Highlights** | 一键清除当前比较中的全部高亮标记。 |
 | **ExDiff: Add Review Comment** | 对选中的代码行或代码块添加行内审阅评论（也可直接点击行号栏 `+` 并拖拽多行）。 |
-| **ExDiff: Export Review Comments / Export to Clipboard** | 在临时 Markdown 编辑器中打开全部代码块评论以便编辑或复制（`…` 菜单中的「导出审阅评论」），或直接一键复制到剪贴板（标题栏图标「导出审阅评论到剪贴板」）。 |
-| **ExDiff: Clear File Comments / Clear All Review Comments** | 按单文件或整个仓库粒度一键清除审阅评论。 |
+| **ExDiff: Open Comment in Diff** | 在 ExDiff diff 编辑器中打开对应评论所在侧和行号并展开该评论线程（**审阅评论**视图的默认点击操作，也在非 diff 编辑器的行内评论标题栏提供）。 |
+| **ExDiff: Export Review Comments / Export to Clipboard** | 在临时 Markdown 编辑器中打开全部代码块评论以便编辑或复制（`…` 菜单中的「导出审阅评论」），或直接一键复制到剪贴板（**Changes**、**审阅评论**及 VS Code 内置**评论**面板标题栏图标）。 |
+| **ExDiff: Clear File Comments / Clear All Review Comments** | 按单文件或整个仓库粒度一键清除审阅评论（在**审阅评论**面板与 VS Code 内置**评论**面板标题栏均可一键清空，**审阅评论**面板还支持单条删除与按文件删除）。 |
 | **ExDiff: Restore Snapshot File** | 一键将 `.exdiff` 中误修改的快照文件还原为对应的干净 Git 版本，不触碰工作区。 |
 | **ExDiff: Swap Sides** | 交换当前比较的左右两侧。 |
 | **ExDiff: Set Base Ref…** | 选择 base 分支/ref（或 **Auto-detect**）并写入 `exdiff.baseRef`。 |
-| **ExDiff: Refresh** | 重新读取 Changes、Amend Changes、Rebase Changes 和 Review Worktrees 视图。 |
+| **ExDiff: Refresh** | 重新读取 Changes、审阅评论、Amend Changes、Rebase Changes 和 Review Worktrees 视图。 |
 | **ExDiff: Attach Snapshots** | 把已存在的快照目录加入工作区。 |
 | **ExDiff: Detach Snapshots** | 从工作区移除快照目录，但不删除磁盘文件。用于消除 Find References 的重复结果。 |
 | **ExDiff: Delete Snapshots** | 移除并删除该仓库的所有快照。 |
@@ -98,13 +100,18 @@ ExDiff：     [ 真实快照文件    ]  →  语言服务器 ✅  →  [ 工作
 - **编辑器标题栏**：普通文件中可与 base 比较、打开 base 版本；diff 界面或快照文件中可一键打开工作区对应行、星标高亮（`☆`/`★`）与切换已审阅状态。
 - **编辑器右键**：高频操作（**在工作区中打开此文件**、**在 Diff 中转到定义**、**添加代码评论**、**标记为已审阅**）置顶，次级操作收纳于 **ExDiff: 更多…**。
 - **资源管理器右键**：文件上可「与 base 比较」。
-- **Activity Bar**：ExDiff 图标打开 **Changes**、**Amend Changes**、**Rebase Changes** 和 **Review Worktrees** 视图。
+- **审阅评论视图与内置评论面板**：在 **审阅评论** 视图中点击条目默认打开 ExDiff 的 diff 界面并定位到对应侧和行号，悬停可逐条删除或按文件清空，右键可 **在工作区中打开此文件**；视图标题栏及 VS Code 内置**评论**面板标题栏均提供一键导出与一键清空按钮。
+- **Activity Bar**：ExDiff 图标打开 **Changes**、**审阅评论**、**Amend Changes**、**Rebase Changes** 和 **Review Worktrees** 视图。
 
 ## 视图
 
 ### Changes
 
 列出从分叉点（`exdiff.baseRef` 与 `HEAD` 的 merge-base）以来所有改动文件，显示状态（新增、修改、删除、rename…）、增删行数和 rename 映射。点击文件打开两侧都是真实文件的 diff；支持在平铺列表与目录树之间一键切换，并通过复选框勾选单个文件或整个文件夹为**已审阅**（默认保持文件原位不折叠，可在标题栏一键切换为折叠到 `已审阅（N）` 分组）。当已审阅文件后续被修改（工作区保存、新提交、amend 或 rebase）时，会自动刷新并取消该文件的已审阅标记且标出**已修改**提示。保存文件、窗口重新获得焦点、配置变化和 Git ref/index 变化时自动刷新。
+
+### 审阅评论（Review Comments）
+
+按文件分组集中展示当前仓库所有持久化的代码块审阅评论（含行号范围、快照侧标记与悬停代码片段预览）。点击评论默认直接打开 ExDiff 真实文件 diff 界面并定位到对应侧与行号、自动展开评论线程；右键支持 **在工作区中打开此文件**（自动映射对应行号）、**删除评论** 与 **清除此文件评论**；标题栏提供一键导出剪贴板与一键清除全部评论按钮（同时也贡献到 VS Code 内置底部**评论**面板标题栏）。
 
 ### Amend Changes
 
@@ -125,7 +132,7 @@ rebase 之后列出 `git range-diff` 报告的 commit 对：
 
 ### 审阅 Worktree（Review Worktrees）
 
-侧边栏独立视图，用于一键检出 GitHub PR / 分支并集中管理关联的 Git worktree。尚未创建审阅 worktree 时直接展示醒目的**「检出 PR / 分支开始审阅…」**主按钮；创建后实时列出所有关联 worktree 的分支/commit、已记录的 base ref、脏状态标记，支持一键新窗口/当前窗口打开与安全移除，标题栏同时提供一键检出按钮。目标 base ref 保存在 `<gitdir>/exdiff-state.json` 中（位于 `.git/` 内部，不污染 `git status`），默认 `exdiff.baseRef: "auto"` 即可自动精确识别 diff。
+侧边栏独立视图，用于一键检出 GitHub PR / 分支并集中管理关联的 Git worktree。尚未创建审阅 worktree 时直接展示醒目的**「检出 PR / 分支开始审阅…」**主按钮；创建后实时列出所有关联 worktree 的分支/commit、已记录的 base ref、脏状态标记，支持一键新窗口/当前窗口打开与安全移除，标题栏同时提供一键检出按钮。检出本地或远程分支时会自动附着真实本地分支（或为远程分支创建本地跟踪分支），仅在目标分支已被其他 worktree 占用或本地同名分支指向不同提交时安全回退为 detached HEAD 并提示原因。目标 base ref 保存在 `<gitdir>/exdiff-state.json` 中（位于 `.git/` 内部，不污染 `git status`），默认 `exdiff.baseRef: "auto"` 即可自动精确识别 diff。
 
 ## 设置
 

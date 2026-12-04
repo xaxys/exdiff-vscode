@@ -16,8 +16,10 @@ const {
   groupCommentsByFile,
   inferCodeLanguage,
   normalizeSnippet,
+  safeBacktickFence,
   sanitizeCommentList,
   sortComments,
+  summarizeCommentBody,
 } = require('../out/core/comments.js');
 
 test('sanitizeCommentList filters invalid records, deduplicates IDs and clamps line ranges', () => {
@@ -140,4 +142,15 @@ test('formatCommentsMarkdown builds clean Markdown without prompt framing and sa
     output,
     /### 2\. `src\/ui\/commands\.ts` \(L10-L12\)\n```ts\nconst a = 1;\nconst b = 2;\n```\n\n这里需要检查 null 边界\n$/,
   );
+});
+
+test('summarizeCommentBody extracts first non-empty line, collapses spaces and truncates cleanly', () => {
+  assert.equal(summarizeCommentBody('\n  \n  first   line \nsecond line'), 'first line');
+  assert.equal(summarizeCommentBody('short comment', 40), 'short comment');
+  const longText = 'a'.repeat(30);
+  const summarized = summarizeCommentBody(longText, 10);
+  assert.equal(summarized.length, 10);
+  assert.ok(summarized.endsWith('…'));
+  assert.equal(safeBacktickFence('plain code'), '```');
+  assert.equal(safeBacktickFence('```ts\nx\n```'), '````');
 });

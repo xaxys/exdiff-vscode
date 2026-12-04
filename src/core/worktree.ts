@@ -74,6 +74,75 @@ export interface ParsedPullRequestInput {
   repoSlug?: string;
 }
 
+/** Parsed remote-tracking branch details (e.g. `origin/feat/foo`). */
+export interface RemoteBranchRef {
+  remoteName: string;
+  /** Short local branch name (e.g. `feat/foo`). */
+  branchName: string;
+  /** Full remote-tracking ref (e.g. `refs/remotes/origin/feat/foo`). */
+  remoteRef: string;
+}
+
+/** Input describing the target revision/branch to check out into a worktree or local repo. */
+export interface BranchCheckoutRequest {
+  /** Resolved commit SHA of the target revision. */
+  commitSha: string;
+  /** Existing local branch name (`refs/heads/<name>`) when checking out a local branch. */
+  localBranchName?: string;
+  /** Remote-tracking branch details when checking out a remote branch. */
+  remoteBranch?: RemoteBranchRef;
+}
+
+/** Concrete Git checkout strategy chosen for a review checkout. */
+export type BranchCheckoutPlan =
+  | {
+      kind: 'local-branch';
+      /** Existing local branch name to check out directly. */
+      branchName: string;
+    }
+  | {
+      kind: 'track-remote';
+      /** New local tracking branch name to create from `remoteRef`. */
+      branchName: string;
+      /** Full remote-tracking ref (e.g. `refs/remotes/origin/feat/foo`). */
+      remoteRef: string;
+    }
+  | {
+      kind: 'detach';
+      /** Commit SHA or ref to check out as detached HEAD. */
+      commitOrRef: string;
+      /** Set when a requested branch could not be checked out directly and fell back to detached HEAD. */
+      detachReason?: 'branch-in-use' | 'local-branch-diverged';
+      /** Branch name that fell back to detached HEAD, when `detachReason` is set. */
+      requestedBranch?: string;
+      /** Worktree path already holding `requestedBranch`, when `detachReason === 'branch-in-use'`. */
+      occupiedByPath?: string;
+    };
+
+/** Options for {@link addReviewWorktree}. */
+export interface AddWorktreeOptions {
+  /** Check out a detached HEAD instead of attaching a branch (defaults to `true` when `createBranch` is unset). */
+  detach?: boolean;
+  /** Create a new local branch at `commitOrRef` (`git worktree add [--track] -b <branch> <dir> <commitOrRef>`). */
+  createBranch?: string;
+  /** Configure upstream tracking (`--track`) when `createBranch` is set. */
+  track?: boolean;
+  gitPath?: string;
+  signal?: AbortSignal;
+}
+
+/** Options for {@link updateReviewWorktree}. */
+export interface UpdateWorktreeOptions {
+  /** Existing local branch name to check out (`git checkout <branchName>`). */
+  branchName?: string;
+  /** New local branch name to create from `commitOrRef` (`git checkout [--track] -b <createBranch> <commitOrRef>`). */
+  createBranch?: string;
+  /** Configure upstream tracking (`--track`) when `createBranch` is set. */
+  track?: boolean;
+  gitPath?: string;
+  signal?: AbortSignal;
+}
+
 const PR_URL_PATTERN = /^https?:\/\/[^/\s]+\/([^/\s]+\/[^/\s]+)\/pull\/(\d{1,7})(?:[/?#].*)?$/i;
 const PR_NUMBER_PATTERN = /^(?:#|pr[\s#-]*)?(\d{1,7})$/i;
 
@@ -357,12 +426,139 @@ export async function fetchRemoteBranch(
   return await revParse(repo, `refs/remotes/${remote}/${cleanBranch}`, gitPath, signal);
 }
 
-/** Creates a new Git worktree at `targetDir` checked out at `commitOrRef`. */
+/**
+ * Splits a remote-tracking branch name (e.g. `origin/feat/foo` or
+ * `refs/remotes/origin/feat/foo`) into remote name, local branch name, and full
+ * `refs/remotes/...` ref. Matches configured remotes longest-first so remotes
+ * containing slashes are handled accurately.
+ */
+export function parseRemoteBranchRef(
+  refName: string,
+  remotes: readonly RemoteInfo[] = [],
+): RemoteBranchRef | null {
+  const stripped = refName.trim().replace(/^refs\/remotes\//, '');
+  if (!stripped) return null;
+
+  const sortedRemotes = [...remotes].sort((a, b) => b.name.length - a.name.length);
+  for (const remote of sortedRemotes) {
+    const prefix = `${remote.name}/`;
+    if (stripped.startsWith(prefix)) {
+      const branchName = stripped.slice(prefix.length);
+      if (!branchName || branchName === 'HEAD') return null;
+      return {
+        remoteName: remote.name,
+        branchName,
+        remoteRef: `refs/remotes/${remote.name}/${branchName}`,
+      };
+    }
+  }
+
+  const slash = stripped.indexOf('/');
+  if (slash <= 0) return null;
+  const remoteName = stripped.slice(0, slash);
+  const branchName = stripped.slice(slash + 1);
+  if (!branchName || branchName === 'HEAD') return null;
+  return {
+    remoteName,
+    branchName,
+    remoteRef: `refs/remotes/${remoteName}/${branchName}`,
+  };
+}
+
+/** `true` when `fullRef` (e.g. `refs/heads/main`) exists in `repo`. */
+export async function refExists(
+  repo: RepoInfo,
+  fullRef: string,
+  gitPath?: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const result = await execGit(['show-ref', '--verify', '--quiet', fullRef], {
+    cwd: repo.root,
+    gitPath,
+    signal,
+  });
+  return result.exitCode === 0;
+}
+
+/**
+ * Decides whether a review checkout in `targetDir` should attach an existing
+ * local branch, create a new local tracking branch from a remote-tracking ref,
+ * or fall back to detached HEAD (for PRs/tags/commits or when Git cannot attach
+ * the branch cleanly because another worktree holds it or a local branch with
+ * the same name already points to a different commit).
+ */
+export async function resolveBranchCheckoutPlan(
+  repo: RepoInfo,
+  request: BranchCheckoutRequest,
+  targetDir: string,
+  worktrees: readonly WorktreeInfo[],
+  opts: { gitPath?: string; signal?: AbortSignal } = {},
+): Promise<BranchCheckoutPlan> {
+  const normalizedTarget = normalizeWorktreePath(targetDir);
+  const findOccupier = (branchName: string): WorktreeInfo | undefined =>
+    worktrees.find(
+      (wt) => wt.branch === branchName && normalizeWorktreePath(wt.path) !== normalizedTarget,
+    );
+
+  if (request.localBranchName) {
+    const occupied = findOccupier(request.localBranchName);
+    if (occupied) {
+      return {
+        kind: 'detach',
+        commitOrRef: request.commitSha,
+        detachReason: 'branch-in-use',
+        requestedBranch: request.localBranchName,
+        occupiedByPath: occupied.path,
+      };
+    }
+    return { kind: 'local-branch', branchName: request.localBranchName };
+  }
+
+  if (request.remoteBranch) {
+    const { branchName, remoteRef } = request.remoteBranch;
+    const occupied = findOccupier(branchName);
+    const localSha = await revParse(repo, `refs/heads/${branchName}`, opts.gitPath, opts.signal);
+    if (!localSha) {
+      if (occupied) {
+        return {
+          kind: 'detach',
+          commitOrRef: request.commitSha,
+          detachReason: 'branch-in-use',
+          requestedBranch: branchName,
+          occupiedByPath: occupied.path,
+        };
+      }
+      return { kind: 'track-remote', branchName, remoteRef };
+    }
+    if (occupied) {
+      return {
+        kind: 'detach',
+        commitOrRef: request.commitSha,
+        detachReason: 'branch-in-use',
+        requestedBranch: branchName,
+        occupiedByPath: occupied.path,
+      };
+    }
+    if (localSha === request.commitSha) {
+      return { kind: 'local-branch', branchName };
+    }
+    return {
+      kind: 'detach',
+      commitOrRef: request.commitSha,
+      detachReason: 'local-branch-diverged',
+      requestedBranch: branchName,
+    };
+  }
+
+  return { kind: 'detach', commitOrRef: request.commitSha };
+}
+
+/** Creates a new Git worktree at `targetDir` checked out at `commitOrRef` or a branch. */
 export async function addReviewWorktree(
   repo: RepoInfo,
   targetDir: string,
   commitOrRef: string,
-  opts: { detach?: boolean; gitPath?: string; signal?: AbortSignal } = {},
+  opts: AddWorktreeOptions = {},
 ): Promise<void> {
   throwIfAborted(opts.signal);
   const resolved = path.resolve(targetDir);
@@ -371,8 +567,13 @@ export async function addReviewWorktree(
   throwIfAborted(opts.signal);
 
   const args = ['worktree', 'add'];
-  if (opts.detach !== false) args.push('--detach');
-  args.push(resolved, commitOrRef);
+  if (opts.createBranch) {
+    if (opts.track) args.push('--track');
+    args.push('-b', opts.createBranch, resolved, commitOrRef);
+  } else {
+    if (opts.detach !== false) args.push('--detach');
+    args.push(resolved, commitOrRef);
+  }
   try {
     await git(args, { cwd: repo.root, gitPath: opts.gitPath, signal: opts.signal });
   } catch (error) {
@@ -394,17 +595,32 @@ export async function addReviewWorktree(
   }
 }
 
-/** Moves an existing clean linked worktree to `commitOrRef` (detached HEAD). */
+/** Moves an existing clean linked worktree to a branch, tracking branch, or detached commit. */
 export async function updateReviewWorktree(
   worktreeDir: string,
   commitOrRef: string,
-  gitPath?: string,
+  gitPathOrOpts?: string | UpdateWorktreeOptions,
   signal?: AbortSignal,
 ): Promise<void> {
-  await git(['checkout', '--detach', commitOrRef], {
+  const opts: UpdateWorktreeOptions =
+    typeof gitPathOrOpts === 'string'
+      ? { gitPath: gitPathOrOpts, signal }
+      : { ...gitPathOrOpts, signal: gitPathOrOpts?.signal ?? signal };
+
+  const args = ['checkout'];
+  if (opts.createBranch) {
+    if (opts.track) args.push('--track');
+    args.push('-b', opts.createBranch, commitOrRef);
+  } else if (opts.branchName) {
+    args.push(opts.branchName);
+  } else {
+    args.push('--detach', commitOrRef);
+  }
+
+  await git(args, {
     cwd: path.resolve(worktreeDir),
-    gitPath,
-    signal,
+    gitPath: opts.gitPath,
+    signal: opts.signal,
   });
 }
 
@@ -430,18 +646,28 @@ export async function pruneWorktrees(
   await git(['worktree', 'prune'], { cwd: repo.root, gitPath, signal });
 }
 
-/** Checks out a local branch or detached commit inside `repo.root`. */
+/** Checks out a local branch, new tracking branch, or detached commit inside `repo.root`. */
 export async function checkoutLocal(
   repo: RepoInfo,
-  target: { branchName?: string; commitOrRef: string },
+  target: { branchName?: string; createBranch?: string; track?: boolean; commitOrRef: string },
   gitPath?: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  if (target.branchName) {
+  if (target.createBranch) {
+    const args = ['checkout'];
+    if (target.track) args.push('--track');
+    args.push('-b', target.createBranch, target.commitOrRef);
+    await git(args, { cwd: repo.root, gitPath, signal });
+  } else if (target.branchName) {
     await git(['checkout', target.branchName], { cwd: repo.root, gitPath, signal });
   } else {
     await git(['checkout', '--detach', target.commitOrRef], { cwd: repo.root, gitPath, signal });
   }
+}
+
+function normalizeWorktreePath(candidate: string): string {
+  const resolved = path.resolve(candidate);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 // --- Optional `gh` CLI helpers ---------------------------------------------

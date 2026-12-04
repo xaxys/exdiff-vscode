@@ -30,10 +30,22 @@ export interface Comparison {
 
 /** Source location to map and reveal inside an opened diff editor. */
 export interface DiffRevealLocation {
-  /** File URI reported by the language server (may belong to a different snapshot or the working tree). */
-  uri: vscode.Uri;
-  /** 0-based range inside `uri`. */
+  /**
+   * File URI where `range` originates (for example, a definition reported by
+   * the language server). When omitted, `range` is applied directly to the
+   * chosen diff pane without line remapping.
+   */
+  uri?: vscode.Uri;
+  /** 0-based range inside `uri` (or directly on the target side when `uri` is omitted). */
   range: vscode.Range;
+  /** Preferred diff pane to reveal/focus when both sides exist (defaults to `'right'`). */
+  preferredSide?: 'left' | 'right';
+}
+
+/** URIs of the two sides opened by {@link openFileDiff}. */
+export interface OpenedDiff {
+  leftUri: vscode.Uri;
+  rightUri: vscode.Uri;
 }
 
 export interface OpenDiffOptions {
@@ -70,7 +82,7 @@ export async function openFileDiff(
   cfg: ExDiffConfig,
   context: vscode.ExtensionContext,
   options: OpenDiffOptions,
-): Promise<void> {
+): Promise<OpenedDiff> {
   if (!options.relPath) {
     throw new Error(vscode.l10n.t('Cannot determine the path of the file relative to the repository'));
   }
@@ -82,9 +94,14 @@ export async function openFileDiff(
   let revealSide: 'left' | 'right' | null = null;
   let revealRange: vscode.Range | undefined;
   if (options.revealLocation) {
-    revealSide = right.isEmpty && !left.isEmpty ? 'left' : 'right';
-    const targetSide = revealSide === 'left' ? left : right;
-    if (!targetSide.isEmpty) {
+    const preferred = options.revealLocation.preferredSide ?? 'right';
+    if (preferred === 'left') {
+      revealSide = !left.isEmpty ? 'left' : !right.isEmpty ? 'right' : null;
+    } else {
+      revealSide = !right.isEmpty ? 'right' : !left.isEmpty ? 'left' : null;
+    }
+    const targetSide = revealSide === 'left' ? left : revealSide === 'right' ? right : null;
+    if (targetSide && !targetSide.isEmpty) {
       revealRange = await resolveRangeForSide(options.revealLocation, targetSide.uri, cfg.gitPath);
     }
   }
@@ -114,6 +131,8 @@ export async function openFileDiff(
     attached.add(paths.dir);
     await ensureAttached(context, repo, paths, cfg);
   }
+
+  return { leftUri: left.uri, rightUri: right.uri };
 }
 
 /** Opens the diff described by a Changes-view comparison for one file. */
@@ -125,8 +144,8 @@ export async function openPathDiff(
   oldRelPath: string,
   newRelPath: string,
   options?: { revealLocation?: DiffRevealLocation },
-): Promise<void> {
-  await openFileDiff(repo, cfg, context, {
+): Promise<OpenedDiff> {
+  return await openFileDiff(repo, cfg, context, {
     left: comparison.left,
     right: comparison.right,
     relPath: newRelPath,
@@ -188,7 +207,7 @@ async function resolveRangeForSide(
 ): Promise<vscode.Range> {
   const doc = await vscode.workspace.openTextDocument(targetUri);
 
-  if (sameUri(location.uri, targetUri)) {
+  if (!location.uri || sameUri(location.uri, targetUri)) {
     return clampCaretRange(doc, location.range.start);
   }
 

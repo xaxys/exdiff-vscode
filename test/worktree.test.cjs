@@ -12,7 +12,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-const { resolveBase, resolveRepo, revParse } = require('../out/core/git.js');
+const { currentBranch, resolveBase, resolveRepo, revParse } = require('../out/core/git.js');
 const { CancelledError, isCancelledError } = require('../out/core/types.js');
 const {
   clearReviewBaseHint,
@@ -31,10 +31,13 @@ const {
   listRemotes,
   listWorktrees,
   parsePullRequestInput,
+  parseRemoteBranchRef,
   parseRepoSlugFromRemoteUrl,
   parseWorktreeListPorcelain,
   pickPreferredRemote,
+  refExists,
   removeReviewWorktree,
+  resolveBranchCheckoutPlan,
   resolveReviewWorktreeRoot,
   sanitizeWorktreeSlug,
   updateReviewWorktree,
@@ -327,6 +330,216 @@ test('addReviewWorktree rejects cleanly on pre-aborted signal without creating d
       (error) => error instanceof CancelledError && isCancelledError(error),
     );
     assert.equal(fs.existsSync(wtDir), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('parseRemoteBranchRef splits remote/branch pairs including nested branch names and slash remotes', () => {
+  const remotes = [
+    { name: 'origin', url: 'https://github.com/org/repo.git' },
+    { name: 'team/upstream', url: 'https://github.com/team/repo.git' },
+  ];
+  assert.deepEqual(parseRemoteBranchRef('origin/feat/login', remotes), {
+    remoteName: 'origin',
+    branchName: 'feat/login',
+    remoteRef: 'refs/remotes/origin/feat/login',
+  });
+  assert.deepEqual(parseRemoteBranchRef('refs/remotes/team/upstream/release/1.0', remotes), {
+    remoteName: 'team/upstream',
+    branchName: 'release/1.0',
+    remoteRef: 'refs/remotes/team/upstream/release/1.0',
+  });
+  assert.equal(parseRemoteBranchRef('origin/HEAD', remotes), null);
+  assert.equal(parseRemoteBranchRef('main', remotes), null);
+});
+
+test('worktree branch checkout attaches local branches, tracks remote branches, and falls back safely when occupied or diverged', async () => {
+  const root = makeTempDir('exdiff-wt-branch-');
+  const bareDir = path.join(root, 'remote.git');
+  const seedDir = path.join(root, 'seed');
+  const cloneDir = path.join(root, 'clone');
+  const wtLocalDir = path.join(root, 'wt-local');
+  const wtRemoteDir = path.join(root, 'wt-remote');
+  const wtSameDir = path.join(root, 'wt-same');
+  fs.mkdirSync(bareDir, { recursive: true });
+  fs.mkdirSync(seedDir, { recursive: true });
+
+  try {
+    runGit(bareDir, ['init', '--bare', '-b', 'main']);
+    runGit(seedDir, ['init', '-b', 'main']);
+    runGit(seedDir, ['config', 'user.email', 'test@example.com']);
+    runGit(seedDir, ['config', 'user.name', 'Test']);
+
+    fs.writeFileSync(path.join(seedDir, 'a.txt'), 'base\n');
+    runGit(seedDir, ['add', '-A']);
+    runGit(seedDir, ['commit', '-m', 'init']);
+    runGit(seedDir, ['remote', 'add', 'origin', bareDir]);
+    runGit(seedDir, ['push', '-u', 'origin', 'main']);
+
+    // Remote-only branch `feat/remote-only`.
+    runGit(seedDir, ['checkout', '-b', 'feat/remote-only']);
+    fs.writeFileSync(path.join(seedDir, 'a.txt'), 'remote-only\n');
+    runGit(seedDir, ['commit', '-am', 'remote only']);
+    runGit(seedDir, ['push', '-u', 'origin', 'feat/remote-only']);
+
+    // Remote branch `feat/remote-update` for testing updateReviewWorktree.
+    runGit(seedDir, ['checkout', 'main']);
+    runGit(seedDir, ['checkout', '-b', 'feat/remote-update']);
+    fs.writeFileSync(path.join(seedDir, 'a.txt'), 'remote-update\n');
+    runGit(seedDir, ['commit', '-am', 'remote update']);
+    runGit(seedDir, ['push', '-u', 'origin', 'feat/remote-update']);
+
+    // Remote branch `feat/diverged`.
+    runGit(seedDir, ['checkout', 'main']);
+    runGit(seedDir, ['checkout', '-b', 'feat/diverged']);
+    fs.writeFileSync(path.join(seedDir, 'a.txt'), 'remote-diverged\n');
+    runGit(seedDir, ['commit', '-am', 'remote diverged']);
+    runGit(seedDir, ['push', '-u', 'origin', 'feat/diverged']);
+
+    // Clone into `cloneDir`.
+    runGit(root, ['clone', bareDir, cloneDir]);
+    runGit(cloneDir, ['config', 'user.email', 'test@example.com']);
+    runGit(cloneDir, ['config', 'user.name', 'Test']);
+
+    // Create an unused local branch `feat/local`.
+    runGit(cloneDir, ['checkout', '-b', 'feat/local']);
+    fs.writeFileSync(path.join(cloneDir, 'a.txt'), 'local\n');
+    runGit(cloneDir, ['commit', '-am', 'local commit']);
+    const localSha = runGit(cloneDir, ['rev-parse', 'HEAD']);
+
+    // Create a diverged local branch `feat/diverged` at a different commit than `origin/feat/diverged`.
+    runGit(cloneDir, ['checkout', 'main']);
+    runGit(cloneDir, ['checkout', '-b', 'feat/diverged']);
+    fs.writeFileSync(path.join(cloneDir, 'a.txt'), 'local-diverged\n');
+    runGit(cloneDir, ['commit', '-am', 'local diverged']);
+
+    // Stay on `main` in the main repo.
+    runGit(cloneDir, ['checkout', 'main']);
+    const mainSha = runGit(cloneDir, ['rev-parse', 'HEAD']);
+
+    const repo = await resolveRepo(cloneDir);
+    assert.ok(repo);
+    assert.equal(await refExists(repo, 'refs/heads/feat/local'), true);
+    assert.equal(await refExists(repo, 'refs/remotes/origin/feat/remote-only'), true);
+    assert.equal(await refExists(repo, 'refs/heads/does-not-exist'), false);
+
+    const remotes = await listRemotes(repo);
+    let worktrees = await listWorktrees(repo);
+
+    // 1. Unused local branch attaches directly to the branch (NOT detached).
+    const localPlan = await resolveBranchCheckoutPlan(
+      repo,
+      { commitSha: localSha, localBranchName: 'feat/local' },
+      wtLocalDir,
+      worktrees,
+    );
+    assert.deepEqual(localPlan, { kind: 'local-branch', branchName: 'feat/local' });
+
+    await addReviewWorktree(repo, wtLocalDir, localPlan.branchName, { detach: false });
+    const wtLocalRepo = await resolveRepo(wtLocalDir);
+    assert.ok(wtLocalRepo);
+    assert.equal(await currentBranch(wtLocalRepo), 'feat/local');
+
+    // 2. Reusing the SAME worktree still plans `local-branch` (not self-occupied).
+    worktrees = await listWorktrees(repo);
+    const sameWtPlan = await resolveBranchCheckoutPlan(
+      repo,
+      { commitSha: localSha, localBranchName: 'feat/local' },
+      wtLocalDir,
+      worktrees,
+    );
+    assert.deepEqual(sameWtPlan, { kind: 'local-branch', branchName: 'feat/local' });
+
+    // 3. Branch already checked out in the main repo (`main`) falls back to detach with `branch-in-use`.
+    const inUsePlan = await resolveBranchCheckoutPlan(
+      repo,
+      { commitSha: mainSha, localBranchName: 'main' },
+      wtSameDir,
+      worktrees,
+    );
+    assert.equal(inUsePlan.kind, 'detach');
+    assert.equal(inUsePlan.detachReason, 'branch-in-use');
+    assert.equal(inUsePlan.requestedBranch, 'main');
+    assert.equal(path.resolve(inUsePlan.occupiedByPath), path.resolve(cloneDir));
+
+    // 4. Remote-only branch creates a real local tracking branch in the new worktree.
+    const remoteOnlySha = await revParse(repo, 'origin/feat/remote-only');
+    const remoteOnlyRef = parseRemoteBranchRef('origin/feat/remote-only', remotes);
+    const trackPlan = await resolveBranchCheckoutPlan(
+      repo,
+      { commitSha: remoteOnlySha, remoteBranch: remoteOnlyRef },
+      wtRemoteDir,
+      worktrees,
+    );
+    assert.deepEqual(trackPlan, {
+      kind: 'track-remote',
+      branchName: 'feat/remote-only',
+      remoteRef: 'refs/remotes/origin/feat/remote-only',
+    });
+
+    await addReviewWorktree(repo, wtRemoteDir, trackPlan.remoteRef, {
+      createBranch: trackPlan.branchName,
+      track: true,
+    });
+    const wtRemoteRepo = await resolveRepo(wtRemoteDir);
+    assert.ok(wtRemoteRepo);
+    assert.equal(await currentBranch(wtRemoteRepo), 'feat/remote-only');
+    assert.equal(runGit(wtRemoteDir, ['rev-parse', '--abbrev-ref', '@{u}']), 'origin/feat/remote-only');
+
+    // 5. Updating an existing worktree to another remote branch creates & attaches the tracking branch.
+    const remoteUpdateSha = await revParse(repo, 'origin/feat/remote-update');
+    const remoteUpdateRef = parseRemoteBranchRef('origin/feat/remote-update', remotes);
+    worktrees = await listWorktrees(repo);
+    const updatePlan = await resolveBranchCheckoutPlan(
+      repo,
+      { commitSha: remoteUpdateSha, remoteBranch: remoteUpdateRef },
+      wtRemoteDir,
+      worktrees,
+    );
+    assert.deepEqual(updatePlan, {
+      kind: 'track-remote',
+      branchName: 'feat/remote-update',
+      remoteRef: 'refs/remotes/origin/feat/remote-update',
+    });
+    await updateReviewWorktree(wtRemoteDir, updatePlan.remoteRef, {
+      createBranch: updatePlan.branchName,
+      track: true,
+    });
+    assert.equal(await currentBranch(wtRemoteRepo), 'feat/remote-update');
+    assert.equal(runGit(wtRemoteDir, ['rev-parse', '--abbrev-ref', '@{u}']), 'origin/feat/remote-update');
+
+    // 6. Remote branch whose local twin now exists at the exact same SHA (unused) attaches local branch.
+    worktrees = await listWorktrees(repo);
+    const reuseLocalFromRemote = await resolveBranchCheckoutPlan(
+      repo,
+      { commitSha: remoteOnlySha, remoteBranch: remoteOnlyRef },
+      wtSameDir,
+      worktrees,
+    );
+    assert.deepEqual(reuseLocalFromRemote, { kind: 'local-branch', branchName: 'feat/remote-only' });
+
+    // 7. Remote branch whose local twin points to a different commit falls back to detach safely.
+    const remoteDivergedSha = await revParse(repo, 'origin/feat/diverged');
+    const remoteDivergedRef = parseRemoteBranchRef('origin/feat/diverged', remotes);
+    const divergedPlan = await resolveBranchCheckoutPlan(
+      repo,
+      { commitSha: remoteDivergedSha, remoteBranch: remoteDivergedRef },
+      wtSameDir,
+      worktrees,
+    );
+    assert.equal(divergedPlan.kind, 'detach');
+    assert.equal(divergedPlan.detachReason, 'local-branch-diverged');
+    assert.equal(divergedPlan.requestedBranch, 'feat/diverged');
+
+    // 8. `checkoutLocal` also supports creating a tracking branch directly.
+    await checkoutLocal(repo, {
+      createBranch: 'feat/local-track-test',
+      track: true,
+      commitOrRef: 'refs/remotes/origin/feat/diverged',
+    });
+    assert.equal(await currentBranch(repo), 'feat/local-track-test');
+    assert.equal(runGit(cloneDir, ['rev-parse', '--abbrev-ref', '@{u}']), 'origin/feat/diverged');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

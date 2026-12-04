@@ -187,7 +187,11 @@ export class WorktreesView implements vscode.TreeDataProvider<WorktreeNode>, vsc
       );
       item.contextValue = 'exdiff.worktree.dirty';
     } else {
-      item.iconPath = new vscode.ThemeIcon('folder');
+      // Avoid `ThemeIcon('folder')`: VS Code treats id `'folder'` as
+      // `ThemeIcon.Folder` (delegated to the File Icon Theme), which renders
+      // blank in the default Seti theme and shifts normal rows relative to
+      // codicon rows (`warning`, `folder-active`, `folder-opened`).
+      item.iconPath = new vscode.ThemeIcon('root-folder');
       item.contextValue = 'exdiff.worktree';
     }
 

@@ -24,7 +24,7 @@ import {
   type HighlightMap,
   type ViewedMap,
 } from '../core/review';
-import type { Comparison, DiffRevealLocation } from './diff';
+import type { Comparison, DiffRevealLocation, OpenedDiff } from './diff';
 import { openPathDiff } from './diff';
 import { errorMessage, isCancellation } from './errors';
 import type { UiHost } from './host';
@@ -297,7 +297,7 @@ export class ChangesView implements vscode.TreeDataProvider<ChangesNode>, vscode
     comparison: Comparison,
     file: ChangedFile,
     options?: { revealLocation?: DiffRevealLocation },
-  ): Promise<void> {
+  ): Promise<OpenedDiff> {
     this.interactionEmitter.fire(this.mode);
     const cfg = this.host.getConfig();
     const renamed = file.status === 'R' || file.status === 'C';
@@ -305,7 +305,7 @@ export class ChangesView implements vscode.TreeDataProvider<ChangesNode>, vscode
     // newPath for the right/to revision, so this holds for swapped comparisons
     // as well (their rename records are simply reversed).
     const oldPath = renamed ? file.oldPath ?? file.newPath : file.newPath;
-    await openPathDiff(
+    return await openPathDiff(
       comparison.repo,
       cfg,
       this.host.context,

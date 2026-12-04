@@ -2,6 +2,29 @@
 
 All notable changes to the ExDiff extension are documented here.
 
+## 0.3.3
+
+### Added
+
+- **Dedicated Review Comments Panel (`exdiff.comments`) & Comments Panel Actions**:
+  - Added a **Review Comments** (`审阅评论`) sidebar view in the ExDiff Activity Bar listing all persisted review comments grouped by file (with line spans, side indicators, and Markdown code-snippet tooltips).
+  - Clicking a comment in **Review Comments** opens ExDiff's real-file diff editor positioned directly at the commented side (left or right) and line with the comment thread expanded (`exdiff.openCommentInDiff`), instead of opening a plain single file.
+  - Right-clicking a file or comment item offers **ExDiff: Open File in Working Tree** (mapping snapshot lines to the working-tree source file), plus inline and context actions to delete individual comments (`exdiff.deleteReviewComment`) or clear all comments for a file (`exdiff.clearFileComments`).
+  - Added one-click **Export Review Comments to Clipboard** and **Clear All Review Comments** buttons to both the **Review Comments** title bar and VS Code's built-in **Comments** panel (`workbench.panel.comments`) title bar, plus an **Open Comment in Diff** inline button on comment thread headers outside diff editors.
+  - Added **ExDiff: Show Review Comments** (`exdiff.showComments`) to focus the panel from the Command Palette.
+
+### Changed
+
+- **Real Branch Checkout in Review Worktrees**:
+  - Checking out a local branch into a review worktree now attaches the actual branch (`git worktree add <dir> <branch>` / `git checkout <branch>`) instead of always detaching HEAD, and checking out a remote branch (e.g. `origin/feat/foo`) automatically creates and attaches a local tracking branch (`--track -b`) or reuses an identical unused local branch.
+  - Safely falls back to detached HEAD with an informative notification if the target branch is already checked out in another worktree or a local branch with the same name points to a different commit.
+  - Records the actual checked-out branch name in `<gitdir>/exdiff-state.json`.
+
+### Fixed
+
+- **Review Worktrees Panel Indentation Alignment**:
+  - Replaced `ThemeIcon('folder')` (which VS Code delegates to the File Icon Theme and renders blank in the default Seti theme, leaving an empty left indent) with the `root-folder` codicon so normal, dirty, current, and prunable worktree rows align uniformly.
+
 ## 0.3.2
 
 ### Added

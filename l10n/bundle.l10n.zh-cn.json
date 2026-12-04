@@ -236,5 +236,8 @@
   "Deleting snapshots…": "正在删除快照…",
   "Deleting stale snapshots…": "正在清理过期快照…",
   "Deleting snapshot \"{0}\" ({1}/{2})…": "正在删除快照 \"{0}\"（{1}/{2}）…",
-  "Restoring snapshot file…": "正在还原快照文件…"
+  "Restoring snapshot file…": "正在还原快照文件…",
+  "Open in Diff": "在 Diff 中打开",
+  "ExDiff: Branch \"{0}\" is already checked out in \"{1}\", so \"{2}\" was checked out as detached HEAD": "ExDiff: 分支「{0}」已在「{1}」中检出，因此已以 detached HEAD 检出「{2}」",
+  "ExDiff: Local branch \"{0}\" points to a different commit, so \"{1}\" was checked out as detached HEAD": "ExDiff: 本地分支「{0}」指向不同的提交，因此已以 detached HEAD 检出「{1}」"
 }

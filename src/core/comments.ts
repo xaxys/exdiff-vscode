@@ -158,6 +158,18 @@ export function inferCodeLanguage(relPath: string): string {
   return EXTENSION_LANGUAGE[ext] ?? '';
 }
 
+/** Summarizes a possibly multi-line comment body into a single concise tree label. */
+export function summarizeCommentBody(body: string, maxLength = 120): string {
+  const lines = body
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const firstLine = (lines[0] ?? '').replace(/\s+/g, ' ');
+  if (firstLine.length <= maxLength) return firstLine;
+  return `${firstLine.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`;
+}
+
 /**
  * Formats all review comments into clean Markdown sections with file paths,
  * line ranges, fenced code snippets, and comment text.
@@ -202,7 +214,8 @@ function formatSideBadge(side: string): string {
   return ` [${side}]`;
 }
 
-function safeBacktickFence(snippet: string): string {
+/** Returns a backtick fence longer than any run of backticks inside `snippet`. */
+export function safeBacktickFence(snippet: string): string {
   let maxRun = 2;
   const matches = snippet.match(/`+/g);
   if (matches) {

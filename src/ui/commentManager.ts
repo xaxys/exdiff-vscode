@@ -20,6 +20,19 @@ interface ThreadMeta {
   side: string;
 }
 
+/** Resolved location metadata for a live `vscode.CommentThread`. */
+export interface ResolvedCommentThreadInfo {
+  repoRoot: string;
+  relPath: string;
+  side: string;
+  /** 1-based inclusive start line. */
+  startLine: number;
+  /** 1-based inclusive end line. */
+  endLine: number;
+  /** First persisted comment record ID in this thread, if any. */
+  recordId?: string;
+}
+
 /** Concrete `vscode.Comment` implementation carrying back-references for edit/delete actions. */
 export class ExDiffComment implements vscode.Comment {
   readonly recordId: string;
@@ -232,20 +245,61 @@ export class CommentManager implements vscode.Disposable {
   }
 
   async deleteComment(comment: ExDiffComment): Promise<void> {
-    const existing = this.readRepoComments(comment.repoRoot);
-    const next = existing.filter((record) => record.id !== comment.recordId);
-    await this.writeRepoComments(comment.repoRoot, next);
+    await this.deleteCommentById(comment.repoRoot, comment.recordId);
+  }
 
-    this.liveThreads.delete(comment.recordId);
-    const remaining = comment.thread.comments.filter(
-      (item) => !(item instanceof ExDiffComment && item.recordId === comment.recordId),
-    );
-    if (remaining.length === 0) {
-      comment.thread.dispose();
-    } else {
-      comment.thread.comments = remaining;
-    }
+  /** Deletes a single persisted comment by ID and updates/disposes any live thread holding it. */
+  async deleteCommentById(repoRoot: string, recordId: string): Promise<boolean> {
+    const existing = this.readRepoComments(repoRoot);
+    const target = existing.find((record) => record.id === recordId);
+    if (!target) return false;
+
+    const next = existing.filter((record) => record.id !== recordId);
+    await this.writeRepoComments(repoRoot, next);
+    this.disposeRecords([target]);
     this.notifyChanged();
+    return true;
+  }
+
+  /** Ensures a persisted comment thread is hydrated and expanded on `uri`. */
+  async ensureCommentVisible(recordId: string, uri: vscode.Uri): Promise<void> {
+    const existing = this.liveThreads.get(recordId);
+    if (existing && existing.uri.scheme === uri.scheme) {
+      if (uri.scheme !== 'file' || normalize(existing.uri.fsPath) === normalize(uri.fsPath)) {
+        existing.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+        return;
+      }
+    }
+    if (uri.scheme !== 'file') return;
+
+    try {
+      const doc = await vscode.workspace.openTextDocument(uri);
+      await this.hydrateDocument(doc);
+      const hydrated = this.liveThreads.get(recordId);
+      if (hydrated) {
+        hydrated.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+      }
+    } catch {
+      // Best-effort hydration only.
+    }
+  }
+
+  /** Resolves repository path, side and 1-based line span for a live comment thread. */
+  async resolveThreadInfo(thread: vscode.CommentThread): Promise<ResolvedCommentThreadInfo | null> {
+    const firstComment = thread.comments.find((item): item is ExDiffComment => isExDiffComment(item));
+    const meta = await this.resolveThreadMeta(thread);
+    if (!meta) return null;
+
+    const startLine = Math.max(1, thread.range.start.line + 1);
+    const endLine = Math.max(startLine, thread.range.end.line + 1);
+    return {
+      repoRoot: firstComment?.repoRoot ?? meta.repoRoot,
+      relPath: meta.relPath,
+      side: meta.side,
+      startLine,
+      endLine,
+      ...(firstComment ? { recordId: firstComment.recordId } : {}),
+    };
   }
 
   async deleteThread(thread: vscode.CommentThread): Promise<void> {
@@ -490,7 +544,7 @@ function selectionToLineRange(
   return new vscode.Range(startLine, 0, endLine, endCol);
 }
 
-function formatLineSpan(startLine: number, endLine: number, side: string): string {
+export function formatLineSpan(startLine: number, endLine: number, side: string): string {
   const span = startLine === endLine ? `L${startLine}` : `L${startLine}-L${endLine}`;
   if (!side || side === 'head' || side === 'worktree') return span;
   return `${span} · ${side}`;

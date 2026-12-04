@@ -26,8 +26,8 @@ Diffing is strictly read-only: ExDiff never modifies your working tree, index, r
 ## Features
 
 - **Language features on both sides** — hover, Go to Definition (including **Go to Definition in Diff**), Find References, Find Implementations (where supported) and diagnostics.
-- **One-click PR / branch review & worktrees** — fuzzy-pick a GitHub PR, remote branch or local branch from the **Review Worktrees** view, check out into an isolated Git worktree or locally, and auto-resolve its exact base ref via `<gitdir>/exdiff-state.json` without dirtying `git status`.
-- **Full review toolkit** — GitHub-style "Viewed" checkboxes (in place by default or optionally folded, auto-resetting when modified), persistent file highlights, inline code-block review comments with clean Markdown export, tree/list toggle, and **Open File in Working Tree** with cursor line mapping.
+- **One-click PR / branch review & worktrees** — fuzzy-pick a GitHub PR, remote branch or local branch from the **Review Worktrees** view, check out the real local/tracking branch into an isolated Git worktree or locally (falling back safely to detached HEAD when occupied or diverged), and auto-resolve its exact base ref via `<gitdir>/exdiff-state.json` without dirtying `git status`.
+- **Full review toolkit** — GitHub-style "Viewed" checkboxes (in place by default or optionally folded, auto-resetting when modified), persistent file highlights, inline code-block review comments with a dedicated **Review Comments** sidebar view (click to jump straight into ExDiff's diff, right-click to open the working-tree file, one-click delete/clear) and clean Markdown export, tree/list toggle, and **Open File in Working Tree** with cursor line mapping.
 - **Read-only snapshots & one-click restore** — automatically locks `.exdiff` snapshot editors read-only per session to prevent accidental edits, with one-click restore.
 - **Branch, amend, rebase & staged comparisons** — fork-point base comparison, `HEAD~1 ↔ HEAD`, last `git commit --amend`, `git range-diff` rebase review, `HEAD ↔ index`, and any two refs.
 - **No telemetry** — zero background network calls or telemetry.
@@ -42,7 +42,7 @@ Diffing is strictly read-only: ExDiff never modifies your working tree, index, r
 ## Install
 
 - **Marketplace**: install [ExDiff](https://marketplace.visualstudio.com/items?itemName=xaxys.ExDiff) from the Visual Studio Marketplace.
-- **VSIX**: `code --install-extension exdiff-0.3.1.vsix`
+- **VSIX**: `code --install-extension exdiff-0.3.3.vsix`
 
 Reload the window after installing.
 
@@ -64,13 +64,14 @@ The first time, VS Code asks whether to add the snapshot folder to the workspace
 | **ExDiff: Open Changes with HEAD (uncommitted)** | `HEAD` vs the working tree, including unstaged and untracked changes. |
 | **ExDiff: Open Changes with HEAD (staged only)** | `HEAD` vs the index, so only staged changes are shown. |
 | **ExDiff: Show Changed Files** | Focuses the **Changes** view for the current repository. |
+| **ExDiff: Show Review Comments** | Focuses the **Review Comments** view for the current repository. |
 | **ExDiff: Show Amend Changes** | Focuses the **Amend Changes** view for the current repository. |
 | **ExDiff: Compare Two Refs…** | Picks any two branches, tags, commits or reflog entries and lists the changed files. |
-| **ExDiff: Checkout PR / Branch for Review…** | Fuzzy-pick a GitHub PR (number, URL, or open PRs via `gh`), remote branch or local branch, check it out in an isolated Git worktree or locally, record its base ref in `<gitdir>/exdiff-state.json` without dirtying `git status`, and open it for review. |
+| **ExDiff: Checkout PR / Branch for Review…** | Fuzzy-pick a GitHub PR (number, URL, or open PRs via `gh`), remote branch or local branch, check out the actual branch (or new remote-tracking branch; falls back safely to detached HEAD if already in use or diverged) in an isolated Git worktree or locally, record its base ref in `<gitdir>/exdiff-state.json` without dirtying `git status`, and open it for review. |
 | **ExDiff: Manage / Remove Review Worktrees…** | Lists linked Git worktrees so you can reopen, safely remove, or prune them after finishing a review. |
 | **ExDiff: Show Rebase Changes** | Detects the last rebase and shows `git range-diff` commit pairs with per-pair patches. |
 | **ExDiff: Open Base Version of This File** | Opens the base revision as a normal editor, with the full language server. |
-| **ExDiff: Open File in Working Tree** | Opens the real working-tree file from a changed-file item, diff editor, snapshot file or rebase patch, mapping the current cursor line to the corresponding working-tree line. |
+| **ExDiff: Open File in Working Tree** | Opens the real working-tree file from a changed-file item, **Review Comments** item, diff editor, snapshot file or rebase patch, mapping the current cursor or comment lines to the corresponding working-tree lines. |
 | **ExDiff: Go to Definition in Diff** | Jumps to the definition of the symbol under the cursor inside the active **Changes** / **Amend Changes** diff when the target file is part of the comparison, falling back to normal Go to Definition otherwise. |
 | **ExDiff: Mark File as Viewed / Unviewed** | Marks or unmarks the current file as reviewed (also via the sidebar checkbox or diff title bar). Keeps files in place by default, or optionally folds viewed files into a collapsible `Viewed (N)` group, and auto-resets if the file is later modified. |
 | **ExDiff: Mark File as Viewed and Open Next** | Marks the current file as viewed and immediately opens the next unviewed file's diff. |
@@ -80,12 +81,13 @@ The first time, VS Code asks whether to add the snapshot folder to the workspace
 | **ExDiff: Highlight File / Remove Highlight** | Highlights important changed files (`★`) to revisit later. Persists across edits and commits until cleared or the file leaves the diff. |
 | **ExDiff: Clear All Highlights** | Clears every highlighted file mark in the current comparison. |
 | **ExDiff: Add Review Comment** | Opens an inline review comment thread anchored to the selected line or code block (also via the gutter `+` button). |
-| **ExDiff: Export Review Comments / Export to Clipboard** | Opens all code-block review comments in an editable Markdown editor (`Export Review Comments` in `…` menu) or copies them directly to the clipboard (`Export Review Comments to Clipboard` title-bar icon). |
-| **ExDiff: Clear File Comments / Clear All Review Comments** | Clears all review comments for a single file or for the entire repository. |
+| **ExDiff: Open Comment in Diff** | Opens ExDiff's diff editor positioned at the commented side and line with the thread expanded (default click action in **Review Comments**, and also available in inline comment headers outside diff editors). |
+| **ExDiff: Export Review Comments / Export to Clipboard** | Opens all code-block review comments in an editable Markdown editor (`Export Review Comments` in `…` menu) or copies them directly to the clipboard (`Export Review Comments to Clipboard` title-bar icon in **Changes**, **Review Comments** and VS Code's built-in **Comments** panel). |
+| **ExDiff: Clear File Comments / Clear All Review Comments** | Clears review comments per file or for the entire repository (also available as inline/header actions in **Review Comments** and VS Code's built-in **Comments** panel, alongside per-comment deletion). |
 | **ExDiff: Restore Snapshot File** | Reverts an accidentally modified file inside `.exdiff` back to its clean Git revision without touching the working tree. |
 | **ExDiff: Swap Sides** | Swaps the two sides of the current comparison. |
 | **ExDiff: Set Base Ref…** | Picks a base branch/ref (or **Auto-detect**) and saves it to `exdiff.baseRef`. |
-| **ExDiff: Refresh** | Re-reads the Changes, Amend Changes, Rebase Changes and Review Worktrees views. |
+| **ExDiff: Refresh** | Re-reads the Changes, Review Comments, Amend Changes, Rebase Changes and Review Worktrees views. |
 | **ExDiff: Attach Snapshots** | Adds existing snapshot folders to the workspace. |
 | **ExDiff: Detach Snapshots** | Removes snapshot folders from the workspace without deleting them. Useful to remove duplicate Find References hits. |
 | **ExDiff: Delete Snapshots** | Removes and deletes all snapshots for the repository. |
@@ -98,13 +100,18 @@ The first time, VS Code asks whether to add the snapshot folder to the workspace
 - **Editor title bar** — compare with base and open the base version in normal files; open the working-tree file at the corresponding line, toggle Highlight (`☆`/`★`), and toggle Viewed when viewing a diff or snapshot.
 - **Editor context menu** — high-frequency actions (**Open File in Working Tree**, **Go to Definition in Diff**, **Add Review Comment**, **Mark File as Viewed**) at the top, with secondary commands grouped under **ExDiff: More…**.
 - **Explorer context menu** — on files: compare with base.
-- **Activity Bar** — the ExDiff icon opens **Changes**, **Amend Changes**, **Rebase Changes** and **Review Worktrees** views.
+- **Review Comments view & Comments panel** — click any comment in **Review Comments** to open ExDiff's diff at that side and line, hover for inline delete / clear-file icons, right-click for **Open File in Working Tree**, or use the title-bar **Export to Clipboard** and **Clear All** icons (also contributed to VS Code's built-in **Comments** panel title bar).
+- **Activity Bar** — the ExDiff icon opens **Changes**, **Review Comments**, **Amend Changes**, **Rebase Changes** and **Review Worktrees** views.
 
 ## Views
 
 ### Changes
 
 Lists every file changed since the fork point (the merge-base of `exdiff.baseRef` and `HEAD`), with its status (added, modified, deleted, renamed…), line counts and rename mapping. Click a file to open a diff whose two sides are real files, toggle between flat list and compacted directory tree layout, and check files (or entire folders) off as **Viewed** (in place by default, with a title-bar toggle to fold viewed files into a collapsible `Viewed (N)` group). If a viewed file is modified later (by a working-tree edit, new commit, amend or rebase), its viewed mark automatically resets and flags the file as **Updated**. The view refreshes on save, window focus, configuration changes and Git ref/index updates.
+
+### Review Comments
+
+Lists all persisted code-block review comments for the active repository grouped by file (with line range, side badge and code-snippet tooltips). Clicking any comment opens ExDiff's real-file diff positioned on the commented side and line with the thread expanded; right-clicking offers **Open File in Working Tree** (jumping to the mapped source lines) as well as **Delete Comment** and **Clear File Comments**, while the title bar provides one-click **Export to Clipboard** and **Clear All Review Comments** actions (also surfaced in VS Code's built-in **Comments** panel header).
 
 ### Amend Changes
 
@@ -125,7 +132,7 @@ Select a pair to read its patch, or open the full range diff.
 
 ### Review Worktrees
 
-Dedicated sidebar panel for one-click PR/branch review checkouts and worktree management. When no linked worktrees exist, displays a prominent **Checkout PR / Branch for Review…** button; once review worktrees exist, lists every linked worktree with its branch/commit, recorded base ref, dirty indicator, and one-click Open / Remove actions, plus a header **Checkout PR / Branch for Review…** button. Base ref hints are stored in `<gitdir>/exdiff-state.json` (inside `.git/`, invisible to `git status`) so `exdiff.baseRef: "auto"` resolves the exact PR/branch diff without editing `.vscode/settings.json`.
+Dedicated sidebar panel for one-click PR/branch review checkouts and worktree management. When no linked worktrees exist, displays a prominent **Checkout PR / Branch for Review…** button; once review worktrees exist, lists every linked worktree with its branch/commit, recorded base ref, dirty indicator, and one-click Open / Remove actions, plus a header **Checkout PR / Branch for Review…** button. Checking out a local or remote branch attaches the real local branch (or creates a local tracking branch for remote refs), falling back safely to detached HEAD with a notice if the branch is already checked out in another worktree or a local branch with the same name points to a different commit. Base ref hints are stored in `<gitdir>/exdiff-state.json` (inside `.git/`, invisible to `git status`) so `exdiff.baseRef: "auto"` resolves the exact PR/branch diff without editing `.vscode/settings.json`.
 
 ## Settings
 

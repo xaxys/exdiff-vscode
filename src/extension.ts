@@ -4,6 +4,7 @@ import { resolveRepo } from './core/git';
 import { ChangesHighlightDecorationProvider, ChangesView } from './ui/changesView';
 import { registerCommands } from './ui/commands';
 import { CommentManager } from './ui/commentManager';
+import { CommentsView } from './ui/commentsView';
 import { reportError, errorMessage, isCancellation } from './ui/errors';
 import { createHost, type UiHost } from './ui/host';
 import { pruneStaleSnapshots } from './ui/maintenance';
@@ -38,6 +39,7 @@ export function activate(context: vscode.ExtensionContext): void {
     commentManager.getFileCommentCount(repoRoot, relPath);
   changesView.setCommentCountProvider(commentCounter);
   amendView.setCommentCountProvider(commentCounter);
+  const commentsView = new CommentsView(host, commentManager);
 
   context.subscriptions.push(
     changesView,
@@ -45,6 +47,7 @@ export function activate(context: vscode.ExtensionContext): void {
     rebaseView,
     worktreesView,
     commentManager,
+    commentsView,
     commentManager.onDidChangeComments(() => {
       changesView.refreshVisuals();
       amendView.refreshVisuals();
@@ -55,7 +58,15 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.registerFileDecorationProvider(new ChangesHighlightDecorationProvider()),
   );
 
-  registerCommands(host, changesView, amendView, rebaseView, worktreesView, commentManager);
+  registerCommands(
+    host,
+    changesView,
+    amendView,
+    rebaseView,
+    worktreesView,
+    commentManager,
+    commentsView,
+  );
 
   output.appendLine(`[${new Date().toISOString()}] ExDiff activated`);
 

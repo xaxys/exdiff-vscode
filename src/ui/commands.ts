@@ -8,10 +8,18 @@ import {
   type DefinitionCandidate,
   type DefinitionSlotPreferences,
 } from '../core/definition';
-import { headSha, reflogEntries, resolveBase, revParse, writeTreeFromIndex, type ResolvedBase } from '../core/git';
+import {
+  headSha,
+  reflogEntries,
+  resolveBase,
+  resolveRepo,
+  revParse,
+  writeTreeFromIndex,
+  type ResolvedBase,
+} from '../core/git';
 import { mapFileLine, mapFileLines } from '../core/lineMap';
 import { findRangeDiffFileAtLine, findRangeDiffLineInText } from '../core/rangeDiff';
-import { ensureSnapshot, restoreSnapshotFile } from '../core/snapshot';
+import { ensureSnapshot, resolveSnapshotPaths, restoreSnapshotFile } from '../core/snapshot';
 import {
   isChangesFileNode,
   isChangesFolderNode,
@@ -23,7 +31,13 @@ import {
   type ChangesViewMode,
 } from './changesView';
 import { isExDiffComment, type CommentManager } from './commentManager';
-import { diffTitle, openFileDiff, type Comparison, type Side } from './diff';
+import {
+  isCommentFileNode,
+  isCommentItemNode,
+  OPEN_COMMENT_IN_DIFF_COMMAND,
+  type CommentsView,
+} from './commentsView';
+import { diffTitle, openFileDiff, type Comparison, type OpenedDiff, type Side } from './diff';
 import { info, isCancellation, registerCommand, shortErrorMessage, warn } from './errors';
 import type { UiHost } from './host';
 import { findStaleSnapshots, pruneStaleSnapshots } from './maintenance';
@@ -66,6 +80,7 @@ export function registerCommands(
   rebaseView: RebaseView,
   worktreesView: WorktreesView,
   commentManager: CommentManager,
+  commentsView: CommentsView,
 ): void {
   const { context, output } = host;
 
@@ -308,7 +323,11 @@ export function registerCommands(
     output,
     'exdiff.deleteReviewComment',
     async (arg) => {
-      if (isExDiffComment(arg)) await commentManager.deleteComment(arg);
+      if (isExDiffComment(arg)) {
+        await commentManager.deleteComment(arg);
+      } else if (isCommentItemNode(arg)) {
+        await commentManager.deleteCommentById(arg.repo.root, arg.record.id);
+      }
     },
   );
 
@@ -326,6 +345,13 @@ export function registerCommands(
   registerCommand<[unknown]>(
     context,
     output,
+    OPEN_COMMENT_IN_DIFF_COMMAND,
+    async (arg) => await openCommentInDiff(host, changesView, amendView, commentManager, arg),
+  );
+
+  registerCommand<[unknown]>(
+    context,
+    output,
     'exdiff.clearFileComments',
     async (arg) => await clearFileComments(host, commentManager, arg),
   );
@@ -334,21 +360,24 @@ export function registerCommands(
     context,
     output,
     'exdiff.clearAllComments',
-    async (arg) => await clearAllComments(host, commentManager, resolveReviewView, arg),
+    async (arg) =>
+      await clearAllComments(host, commentManager, commentsView, resolveReviewView, arg),
   );
 
   registerCommand<[unknown]>(
     context,
     output,
     'exdiff.exportComments',
-    async (arg) => await exportComments(host, commentManager, resolveReviewView, arg, 'editor'),
+    async (arg) =>
+      await exportComments(host, commentManager, commentsView, resolveReviewView, arg, 'editor'),
   );
 
   registerCommand<[unknown]>(
     context,
     output,
     'exdiff.exportCommentsToClipboard',
-    async (arg) => await exportComments(host, commentManager, resolveReviewView, arg, 'clipboard'),
+    async (arg) =>
+      await exportComments(host, commentManager, commentsView, resolveReviewView, arg, 'clipboard'),
   );
 
   registerCommand<[unknown]>(
@@ -388,6 +417,11 @@ export function registerCommands(
   registerCommand(context, output, 'exdiff.showAmendChanges', async () => {
     await amendView.refresh();
     await vscode.commands.executeCommand('exdiff.amend.focus');
+  });
+
+  registerCommand(context, output, 'exdiff.showComments', async () => {
+    await commentsView.refresh();
+    await vscode.commands.executeCommand('exdiff.comments.focus');
   });
 
   registerCommand(context, output, 'exdiff.compareRefs', async () => {
@@ -446,6 +480,7 @@ export function registerCommands(
     await changesView.refresh();
     await amendView.refresh();
     await rebaseView.refresh();
+    await commentsView.refresh();
     await worktreesView.refresh();
   });
 
@@ -501,7 +536,9 @@ export function registerCommands(
     context,
     output,
     OPEN_CHANGED_FILE_COMMAND,
-    async (comparison, file, mode) => await viewForMode(mode ?? 'base').openFile(comparison, file),
+    async (comparison, file, mode) => {
+      await viewForMode(mode ?? 'base').openFile(comparison, file);
+    },
   );
 
   registerCommand<[ChangesViewMode | undefined]>(
@@ -808,6 +845,28 @@ async function openInWorkingTree(
       return;
     }
     await openWorktreeDocument(worktreePath);
+    return;
+  }
+
+  if (isCommentFileNode(arg)) {
+    const worktreePath = await resolveExistingWorktreeFile(arg.repo, arg.relPath);
+    if (!worktreePath) {
+      await info(vscode.l10n.t('ExDiff: {0} does not exist in the working tree', arg.relPath));
+      return;
+    }
+    await openWorktreeDocument(worktreePath);
+    return;
+  }
+
+  if (isCommentItemNode(arg)) {
+    await openCommentInWorkingTree(
+      arg.repo,
+      arg.record.relPath,
+      arg.record.side,
+      arg.record.startLine,
+      arg.record.endLine,
+      host.getConfig(),
+    );
     return;
   }
 
@@ -1272,6 +1331,326 @@ async function addReviewComment(commentManager: CommentManager, arg: unknown): P
   }
 }
 
+interface CommentDiffTarget {
+  repo: RepoInfo;
+  relPath: string;
+  side: string;
+  startLine: number;
+  endLine: number;
+  recordId?: string;
+}
+
+async function openCommentInDiff(
+  host: UiHost,
+  changesView: ChangesView,
+  amendView: ChangesView,
+  commentManager: CommentManager,
+  arg: unknown,
+): Promise<void> {
+  const cfg = host.getConfig();
+  let target: CommentDiffTarget | null = null;
+
+  if (isCommentItemNode(arg)) {
+    target = {
+      repo: arg.repo,
+      relPath: arg.record.relPath,
+      side: arg.record.side,
+      startLine: arg.record.startLine,
+      endLine: arg.record.endLine,
+      recordId: arg.record.id,
+    };
+  } else if (isCommentFileNode(arg)) {
+    const first = arg.comments[0];
+    target = {
+      repo: arg.repo,
+      relPath: arg.relPath,
+      side: first?.side ?? 'head',
+      startLine: first?.startLine ?? 1,
+      endLine: first?.endLine ?? 1,
+      ...(first ? { recordId: first.id } : {}),
+    };
+  } else if (isCommentThreadLike(arg)) {
+    const threadInfo = await commentManager.resolveThreadInfo(arg);
+    if (!threadInfo) return;
+    const repo = await resolveRepo(threadInfo.repoRoot, cfg.gitPath);
+    if (!repo) return;
+    target = {
+      repo,
+      relPath: threadInfo.relPath,
+      side: threadInfo.side,
+      startLine: threadInfo.startLine,
+      endLine: threadInfo.endLine,
+      ...(threadInfo.recordId ? { recordId: threadInfo.recordId } : {}),
+    };
+  }
+
+  if (!target) return;
+
+  const revealRange = new vscode.Range(
+    Math.max(0, target.startLine - 1),
+    0,
+    Math.max(0, target.endLine - 1),
+    0,
+  );
+  const revealOpenedComment = async (
+    opened: OpenedDiff,
+    preferredSide: 'left' | 'right',
+  ): Promise<void> => {
+    if (!target.recordId) return;
+    const targetUri = preferredSide === 'left' ? opened.leftUri : opened.rightUri;
+    await commentManager.ensureCommentVisible(target.recordId, targetUri);
+  };
+
+  const views = target.side === 'amend' ? [amendView, changesView] : [changesView, amendView];
+
+  // 1. Prefer an active Changes / Amend Changes comparison whose file & side match directly.
+  for (const view of views) {
+    const comparison = view.getComparison();
+    if (!comparison || normalize(comparison.repo.root) !== normalize(target.repo.root)) continue;
+    const file = view.findFile(target.repo.root, target.relPath);
+    if (!file) continue;
+
+    const matchesLeft = sideMatchesComment(comparison.left, target.side);
+    const matchesRight = sideMatchesComment(comparison.right, target.side);
+    if (!matchesLeft && !matchesRight) continue;
+
+    const preferredSide: 'left' | 'right' = matchesLeft ? 'left' : 'right';
+    const opened = await view.openFile(comparison, file, {
+      revealLocation: { range: revealRange, preferredSide },
+    });
+    await view.revealFile(file.newPath);
+    await revealOpenedComment(opened, preferredSide);
+    return;
+  }
+
+  // 2. Specialized snapshot / worktree sides so the inline comment thread appears on the opened side.
+  if (target.side === 'worktree') {
+    const changesComp = changesView.getComparison();
+    if (
+      changesComp &&
+      normalize(changesComp.repo.root) === normalize(target.repo.root) &&
+      changesComp.left.kind === 'snapshot'
+    ) {
+      const file = changesView.findFile(target.repo.root, target.relPath);
+      const oldRelPath =
+        file && (file.status === 'R' || file.status === 'C') && file.oldPath
+          ? file.oldPath
+          : target.relPath;
+      const right: Side = { kind: 'worktree', label: vscode.l10n.t('Working Tree') };
+      const opened = await openFileDiff(target.repo, cfg, host.context, {
+        left: changesComp.left,
+        right,
+        relPath: target.relPath,
+        oldRelPath,
+        title: diffTitle(target.relPath, changesComp.leftLabel, right.label),
+        revealLocation: { range: revealRange, preferredSide: 'right' },
+      });
+      await revealOpenedComment(opened, 'right');
+      return;
+    }
+
+    const base = await resolveBase(target.repo, cfg.baseRef, cfg.gitPath);
+    if (base) {
+      const baseLabel = `${base.ref}@${base.sha.slice(0, 7)}`;
+      const right: Side = { kind: 'worktree', label: vscode.l10n.t('Working Tree') };
+      const opened = await openFileDiff(target.repo, cfg, host.context, {
+        left: { kind: 'snapshot', slot: 'base', sha: base.sha, label: baseLabel },
+        right,
+        relPath: target.relPath,
+        title: diffTitle(target.relPath, baseLabel, right.label),
+        revealLocation: { range: revealRange, preferredSide: 'right' },
+      });
+      await revealOpenedComment(opened, 'right');
+      return;
+    }
+  } else if (target.side === 'amend') {
+    const amendSha = await revParse(target.repo, 'HEAD@{1}', cfg.gitPath);
+    if (amendSha) {
+      const head = await headSha(target.repo, cfg.gitPath);
+      const right: Side = head
+        ? { kind: 'snapshot', slot: 'head', sha: head, label: 'HEAD' }
+        : { kind: 'worktree', label: vscode.l10n.t('Working Tree') };
+      const opened = await openFileDiff(target.repo, cfg, host.context, {
+        left: { kind: 'snapshot', slot: 'amend', sha: amendSha, label: 'HEAD@{1}' },
+        right,
+        relPath: target.relPath,
+        title: diffTitle(target.relPath, 'HEAD@{1}', right.label),
+        revealLocation: { range: revealRange, preferredSide: 'left' },
+      });
+      await revealOpenedComment(opened, 'left');
+      return;
+    }
+  } else if (target.side === 'prev') {
+    const [prevSha, head] = await Promise.all([
+      revParse(target.repo, 'HEAD~1', cfg.gitPath),
+      headSha(target.repo, cfg.gitPath),
+    ]);
+    if (prevSha && head) {
+      const opened = await openFileDiff(target.repo, cfg, host.context, {
+        left: { kind: 'snapshot', slot: 'prev', sha: prevSha, label: 'HEAD~1' },
+        right: { kind: 'snapshot', slot: 'head', sha: head, label: 'HEAD' },
+        relPath: target.relPath,
+        title: diffTitle(target.relPath, 'HEAD~1', 'HEAD'),
+        revealLocation: { range: revealRange, preferredSide: 'left' },
+      });
+      await revealOpenedComment(opened, 'left');
+      return;
+    }
+  } else if (target.side === 'index') {
+    const head = await headSha(target.repo, cfg.gitPath);
+    if (head) {
+      try {
+        const indexTree = await writeTreeFromIndex(target.repo, cfg.gitPath);
+        const opened = await openFileDiff(target.repo, cfg, host.context, {
+          left: { kind: 'snapshot', slot: 'head', sha: head, label: 'HEAD' },
+          right: { kind: 'snapshot', slot: 'index', sha: indexTree, label: 'Index' },
+          relPath: target.relPath,
+          title: diffTitle(target.relPath, 'HEAD', 'Index'),
+          revealLocation: { range: revealRange, preferredSide: 'right' },
+        });
+        await revealOpenedComment(opened, 'right');
+        return;
+      } catch {
+        // Fall through to general base diff if the index cannot be written.
+      }
+    }
+  }
+
+  // 3. File is part of an active Changes / Amend Changes view (e.g. comment from an older ref-* slot).
+  const snapshotPath = await resolveExistingSnapshotFile(target.repo, target.side, target.relPath, cfg);
+  for (const view of views) {
+    const comparison = view.getComparison();
+    if (!comparison || normalize(comparison.repo.root) !== normalize(target.repo.root)) continue;
+    const file = view.findFile(target.repo.root, target.relPath);
+    if (!file) continue;
+
+    await view.openFile(comparison, file, {
+      revealLocation: {
+        ...(snapshotPath ? { uri: vscode.Uri.file(snapshotPath) } : {}),
+        range: revealRange,
+        preferredSide: 'right',
+      },
+    });
+    await view.revealFile(file.newPath);
+    return;
+  }
+
+  // 4. General base diff fallback.
+  const base = await resolveBase(target.repo, cfg.baseRef, cfg.gitPath);
+  if (base) {
+    const baseLabel = `${base.ref}@${base.sha.slice(0, 7)}`;
+    let right: Side | null = null;
+    if (target.side === 'head') {
+      const head = await headSha(target.repo, cfg.gitPath);
+      if (head) right = { kind: 'snapshot', slot: 'head', sha: head, label: 'HEAD' };
+    }
+    if (!right) {
+      right = await resolveRightSide(target.repo, cfg);
+    }
+    if (right) {
+      const preferredSide: 'left' | 'right' = target.side === 'base' ? 'left' : 'right';
+      const matchesSide =
+        preferredSide === 'left'
+          ? target.side === 'base'
+          : sideMatchesComment(right, target.side);
+      const opened = await openFileDiff(target.repo, cfg, host.context, {
+        left: { kind: 'snapshot', slot: 'base', sha: base.sha, label: baseLabel },
+        right,
+        relPath: target.relPath,
+        title: diffTitle(target.relPath, baseLabel, right.label),
+        revealLocation: {
+          ...(!matchesSide && snapshotPath ? { uri: vscode.Uri.file(snapshotPath) } : {}),
+          range: revealRange,
+          preferredSide,
+        },
+      });
+      if (matchesSide) {
+        await revealOpenedComment(opened, preferredSide);
+      }
+      return;
+    }
+  }
+
+  // 5. Final fallback when the repository has no commits / base ref yet.
+  await openCommentInWorkingTree(
+    target.repo,
+    target.relPath,
+    target.side,
+    target.startLine,
+    target.endLine,
+    cfg,
+  );
+}
+
+async function openCommentInWorkingTree(
+  repo: RepoInfo,
+  relPath: string,
+  side: string,
+  startLine: number,
+  endLine: number,
+  cfg: ExDiffConfig,
+): Promise<void> {
+  const worktreePath = await resolveExistingWorktreeFile(repo, relPath);
+  if (!worktreePath) {
+    await info(vscode.l10n.t('ExDiff: {0} does not exist in the working tree', relPath));
+    return;
+  }
+
+  let mappedStart1 = startLine;
+  let mappedEnd1 = endLine;
+  if (side && side !== 'worktree') {
+    const snapshotFile = await resolveExistingSnapshotFile(repo, side, relPath, cfg);
+    if (snapshotFile) {
+      if (startLine !== endLine) {
+        [mappedStart1, mappedEnd1] = await mapFileLines(
+          snapshotFile,
+          worktreePath,
+          [startLine, endLine],
+          cfg.gitPath,
+        );
+      } else {
+        mappedStart1 = await mapFileLine(snapshotFile, worktreePath, startLine, cfg.gitPath);
+        mappedEnd1 = mappedStart1;
+      }
+    }
+  }
+
+  const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(worktreePath));
+  const maxLine = Math.max(0, doc.lineCount - 1);
+  const start0 = Math.min(Math.max(0, mappedStart1 - 1), maxLine);
+  const end0 = Math.min(Math.max(start0, mappedEnd1 - 1), maxLine);
+  const endChar = doc.lineCount > 0 ? doc.lineAt(end0).text.length : 0;
+  await showWorktreeDocument(doc, new vscode.Selection(start0, 0, end0, endChar));
+}
+
+async function resolveExistingSnapshotFile(
+  repo: RepoInfo,
+  side: string,
+  relPath: string,
+  cfg: ExDiffConfig,
+): Promise<string | null> {
+  if (!side || side === 'worktree') return null;
+  try {
+    const paths = resolveSnapshotPaths(repo, side, cfg.snapshotDirTemplate);
+    const candidate = resolveInside(paths.dir, relPath);
+    return (await fileExists(candidate)) ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+function sideMatchesComment(comparisonSide: Side, commentSide: string): boolean {
+  return comparisonSide.kind === 'worktree'
+    ? commentSide === 'worktree'
+    : comparisonSide.slot === commentSide;
+}
+
+function isCommentThreadLike(value: unknown): value is vscode.CommentThread {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<vscode.CommentThread>;
+  return Boolean(candidate.uri && candidate.range && Array.isArray(candidate.comments));
+}
+
 async function clearFileComments(
   host: UiHost,
   commentManager: CommentManager,
@@ -1283,6 +1662,12 @@ async function clearFileComments(
   if (isChangesFileNode(arg)) {
     repoRoot = arg.comparison.repo.root;
     relPath = arg.file.newPath;
+  } else if (isCommentFileNode(arg)) {
+    repoRoot = arg.repo.root;
+    relPath = arg.relPath;
+  } else if (isCommentItemNode(arg)) {
+    repoRoot = arg.repo.root;
+    relPath = arg.record.relPath;
   } else {
     const editorContext = resolveEditorContext(arg);
     if (!editorContext || editorContext.sourceUri.scheme !== 'file') {
@@ -1306,14 +1691,44 @@ async function clearFileComments(
   }
 }
 
+async function resolveCommentRepo(
+  host: UiHost,
+  commentManager: CommentManager,
+  commentsView: CommentsView,
+  resolveView: (arg?: unknown) => ChangesView,
+  arg: unknown,
+): Promise<RepoInfo | null> {
+  if (isCommentFileNode(arg) || isCommentItemNode(arg)) return arg.repo;
+  if (isChangesFileNode(arg)) return arg.comparison.repo;
+
+  const candidates: RepoInfo[] = [];
+  const seen = new Set<string>();
+  const push = (candidate: RepoInfo | null | undefined): void => {
+    if (!candidate) return;
+    const key = normalize(candidate.root);
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push(candidate);
+  };
+
+  push(commentsView.getRepo());
+  push(resolveView(arg).getComparison()?.repo);
+  push(await resolveActiveRepo(host.getConfig()));
+
+  for (const repo of candidates) {
+    if (commentManager.getRepoCommentCount(repo.root) > 0) return repo;
+  }
+  return candidates[0] ?? null;
+}
+
 async function clearAllComments(
   host: UiHost,
   commentManager: CommentManager,
+  commentsView: CommentsView,
   resolveView: (arg?: unknown) => ChangesView,
   arg: unknown,
 ): Promise<void> {
-  const view = resolveView(arg);
-  const repo = view.getComparison()?.repo ?? (await resolveActiveRepo(host.getConfig()));
+  const repo = await resolveCommentRepo(host, commentManager, commentsView, resolveView, arg);
   if (!repo) {
     await warn(notInRepo());
     return;
@@ -1340,13 +1755,12 @@ async function clearAllComments(
 async function exportComments(
   host: UiHost,
   commentManager: CommentManager,
+  commentsView: CommentsView,
   resolveView: (arg?: unknown) => ChangesView,
   arg: unknown,
   mode: 'clipboard' | 'editor',
 ): Promise<void> {
-  const view = resolveView(arg);
-  const comparison = view.getComparison();
-  const repo = comparison?.repo ?? (await resolveActiveRepo(host.getConfig()));
+  const repo = await resolveCommentRepo(host, commentManager, commentsView, resolveView, arg);
   if (!repo) {
     await warn(notInRepo());
     return;

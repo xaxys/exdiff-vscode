@@ -18,13 +18,18 @@ import {
   listRemotes,
   listWorktrees,
   parsePullRequestInput,
+  parseRemoteBranchRef,
   pickPreferredRemote,
   pruneWorktrees,
+  refExists,
   removeReviewWorktree,
+  resolveBranchCheckoutPlan,
   sanitizeWorktreeSlug,
   updateReviewWorktree,
   viewGitHubPullRequest,
+  type BranchCheckoutPlan,
   type PullRequestSummary,
+  type RemoteBranchRef,
   type RemoteInfo,
   type WorktreeInfo,
 } from '../core/worktree';
@@ -48,8 +53,10 @@ interface TargetPickItem extends vscode.QuickPickItem {
 interface ResolvedReviewTarget {
   /** Commit SHA to check out. */
   commitSha: string;
-  /** Local branch name if checking out an existing local branch (for local checkout). */
+  /** Local branch name if checking out an existing local branch. */
   localBranchName?: string;
+  /** Remote-tracking branch details if checking out a remote branch. */
+  remoteBranch?: RemoteBranchRef;
   /** Short slug used for default worktree naming (e.g. `pr-123` or `feat-foo`). */
   slug: string;
   /** Human-readable label shown in notifications and `exdiff-state.json`. */
@@ -609,15 +616,29 @@ async function resolveReviewTarget(
   );
   if (!baseRef) return null;
 
-  const isLocalBranch = selection.kind === 'ref' && selection.ref.kind === 'branch';
-  const rawSlug =
-    selection.kind === 'ref' && selection.ref.kind === 'remote'
-      ? refName.replace(/^[^/]+\//, '')
-      : refName;
+  let localBranchName: string | undefined;
+  let remoteBranch: RemoteBranchRef | undefined;
+
+  if (selection.kind === 'ref' && selection.ref.kind === 'branch') {
+    localBranchName = refName;
+  } else if (selection.kind === 'ref' && selection.ref.kind === 'remote') {
+    const remotes = await listRemotes(repo, cfg.gitPath);
+    remoteBranch = parseRemoteBranchRef(refName, remotes) ?? undefined;
+  } else if (selection.kind === 'custom') {
+    if (await refExists(repo, `refs/heads/${refName}`, cfg.gitPath)) {
+      localBranchName = refName;
+    } else if (await refExists(repo, `refs/remotes/${refName}`, cfg.gitPath)) {
+      const remotes = await listRemotes(repo, cfg.gitPath);
+      remoteBranch = parseRemoteBranchRef(refName, remotes) ?? undefined;
+    }
+  }
+
+  const rawSlug = remoteBranch ? remoteBranch.branchName : refName;
 
   return {
     commitSha,
-    ...(isLocalBranch ? { localBranchName: refName } : {}),
+    ...(localBranchName ? { localBranchName } : {}),
+    ...(remoteBranch ? { remoteBranch } : {}),
     slug: sanitizeWorktreeSlug(rawSlug),
     displayLabel: refName,
     baseRef,
@@ -769,6 +790,10 @@ async function executeWorktreeReview(
     return;
   }
 
+  const plan = await resolveBranchCheckoutPlan(repo, target, targetDir, worktrees, {
+    gitPath: cfg.gitPath,
+  });
+
   if (existingWorktree) {
     if (await isWorktreeDirty(existingWorktree.path, cfg.gitPath)) {
       await warn(
@@ -782,7 +807,25 @@ async function executeWorktreeReview(
     await withExProgress(
       vscode.l10n.t('Updating worktree "{0}"…', path.basename(existingWorktree.path)),
       async (_report, signal) => {
-        await updateReviewWorktree(existingWorktree.path, target.commitSha, cfg.gitPath, signal);
+        if (plan.kind === 'local-branch') {
+          await updateReviewWorktree(existingWorktree.path, plan.branchName, {
+            branchName: plan.branchName,
+            gitPath: cfg.gitPath,
+            signal,
+          });
+        } else if (plan.kind === 'track-remote') {
+          await updateReviewWorktree(existingWorktree.path, plan.remoteRef, {
+            createBranch: plan.branchName,
+            track: true,
+            gitPath: cfg.gitPath,
+            signal,
+          });
+        } else {
+          await updateReviewWorktree(existingWorktree.path, plan.commitOrRef, {
+            gitPath: cfg.gitPath,
+            signal,
+          });
+        }
       },
     );
   } else {
@@ -798,22 +841,39 @@ async function executeWorktreeReview(
     await withExProgress(
       vscode.l10n.t('Creating worktree "{0}"…', path.basename(targetDir)),
       async (_report, signal) => {
-        await addReviewWorktree(repo, targetDir, target.commitSha, {
-          detach: true,
-          gitPath: cfg.gitPath,
-          signal,
-        });
+        if (plan.kind === 'local-branch') {
+          await addReviewWorktree(repo, targetDir, plan.branchName, {
+            detach: false,
+            gitPath: cfg.gitPath,
+            signal,
+          });
+        } else if (plan.kind === 'track-remote') {
+          await addReviewWorktree(repo, targetDir, plan.remoteRef, {
+            createBranch: plan.branchName,
+            track: true,
+            gitPath: cfg.gitPath,
+            signal,
+          });
+        } else {
+          await addReviewWorktree(repo, targetDir, plan.commitOrRef, {
+            detach: true,
+            gitPath: cfg.gitPath,
+            signal,
+          });
+        }
       },
     );
   }
 
+  const checkedOutBranch = plan.kind === 'detach' ? null : plan.branchName;
   const worktreeRepo = await resolveRepo(targetDir, cfg.gitPath);
   if (worktreeRepo) {
+    const actualHead = (await headSha(worktreeRepo, cfg.gitPath)) ?? target.commitSha;
     if (target.baseRef !== 'auto') {
       await writeReviewBaseHint(worktreeRepo, {
         baseRef: target.baseRef,
-        headSha: target.commitSha,
-        branch: null,
+        headSha: actualHead,
+        branch: checkedOutBranch,
         label: target.displayLabel,
         updatedAt: Date.now(),
       });
@@ -823,6 +883,7 @@ async function executeWorktreeReview(
   }
 
   await worktreesView?.refresh();
+  notifyDetachFallback(plan, target.displayLabel);
   await warnIfGlobalBaseRefOverridesAuto(target.baseRef);
 
   const openChoice = await vscode.window.showQuickPick(
@@ -981,27 +1042,34 @@ async function executeLocalReview(
     return;
   }
 
+  const worktrees = await listWorktrees(repo, cfg.gitPath);
+  const plan = await resolveBranchCheckoutPlan(repo, target, repo.root, worktrees, {
+    gitPath: cfg.gitPath,
+  });
+
   await withExProgress(
     vscode.l10n.t('Checking out "{0}"…', target.displayLabel),
     async (_report, signal) => {
       await checkoutLocal(
         repo,
-        {
-          branchName: target.localBranchName,
-          commitOrRef: target.commitSha,
-        },
+        plan.kind === 'local-branch'
+          ? { branchName: plan.branchName, commitOrRef: target.commitSha }
+          : plan.kind === 'track-remote'
+            ? { createBranch: plan.branchName, track: true, commitOrRef: plan.remoteRef }
+            : { commitOrRef: plan.commitOrRef },
         cfg.gitPath,
         signal,
       );
     },
   );
 
+  const checkedOutBranch = plan.kind === 'detach' ? null : plan.branchName;
   const actualHead = (await headSha(repo, cfg.gitPath)) ?? target.commitSha;
   if (target.baseRef !== 'auto') {
     await writeReviewBaseHint(repo, {
       baseRef: target.baseRef,
       headSha: actualHead,
-      branch: target.localBranchName ?? null,
+      branch: checkedOutBranch,
       label: target.displayLabel,
       updatedAt: Date.now(),
     });
@@ -1012,6 +1080,8 @@ async function executeLocalReview(
   changesView.resetComparison();
   await changesView.refresh();
   await vscode.commands.executeCommand('exdiff.changes.focus');
+
+  notifyDetachFallback(plan, target.displayLabel);
 
   if (target.baseRef !== 'auto' && cfg.baseRef !== 'auto' && cfg.baseRef !== target.baseRef) {
     await promptPinnedBaseRef(cfg.baseRef, target.baseRef, false, changesView);
@@ -1027,6 +1097,28 @@ async function executeLocalReview(
         )
       : vscode.l10n.t('ExDiff: Checked out "{0}" for review', target.displayLabel),
   );
+}
+
+function notifyDetachFallback(plan: BranchCheckoutPlan, targetLabel: string): void {
+  if (plan.kind !== 'detach' || !plan.detachReason) return;
+  if (plan.detachReason === 'branch-in-use') {
+    void info(
+      vscode.l10n.t(
+        'ExDiff: Branch "{0}" is already checked out in "{1}", so "{2}" was checked out as detached HEAD',
+        plan.requestedBranch ?? targetLabel,
+        path.basename(plan.occupiedByPath ?? ''),
+        targetLabel,
+      ),
+    );
+  } else if (plan.detachReason === 'local-branch-diverged') {
+    void info(
+      vscode.l10n.t(
+        'ExDiff: Local branch "{0}" points to a different commit, so "{1}" was checked out as detached HEAD',
+        plan.requestedBranch ?? targetLabel,
+        targetLabel,
+      ),
+    );
+  }
 }
 
 /**
